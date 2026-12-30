@@ -8,7 +8,7 @@ import java.util.*;
 import android.content.*;
 import android.net.Uri;
 import android.provider.DocumentsContract;
-import android.database.Cursor;
+import cn.taodrive.Library.Doc;
 import org.json.*;
 
 class Link {
@@ -58,53 +58,112 @@ class Link {
  if(!prefs.edit().clear().putString("config",cfg.toString()).commit())throw new IOException("保存失败");
  }
  interface Progress{void show(String s);}
- static class Doc{Uri uri;String name;long size;Doc(Uri u,String n,long s){uri=u;name=n;size=s;}}
- List<Doc> files(Uri root)throws Exception{
- ArrayList<Doc> out=new ArrayList<>();String id=DocumentsContract.getTreeDocumentId(root);
- Uri kids=DocumentsContract.buildChildDocumentsUriUsingTree(root,id);
- try(Cursor c=ctx.getContentResolver().query(kids,new String[]{"document_id","_display_name","_size","mime_type"},null,null,null)){
- if(c==null)throw new IOException("目录不可用");
- while(c.moveToNext()){if(!DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(3))&&c.getLong(2)>0)
- out.add(new Doc(DocumentsContract.buildDocumentUriUsingTree(root,c.getString(0)),c.getString(1),c.getLong(2)));}
- }return out;
- }
- String sha(Doc f)throws Exception{
- MessageDigest m=MessageDigest.getInstance("SHA-256");long total=0;
- try(InputStream in=ctx.getContentResolver().openInputStream(f.uri)){byte[] b=new byte[262144];int n;while((n=in.read(b))!=-1){if(Thread.currentThread().isInterrupted())throw new InterruptedException();m.update(b,0,n);total+=n;}}
- if(total!=f.size)throw new IOException("文件大小变化，请重试");return hex(m.digest());
- }
- static final Object lock=new Object();
- void sync(Progress progress)throws Exception{
- synchronized(lock){
- List<Doc> l=files(Uri.parse(prefs.getString("folder","")));int idx=0;
- for(Doc f:l){
- String title=(++idx)+"/"+l.size()+" · "+f.name;
- progress.show("校验 "+title);String id=sha(f);
- String url="/upload?id="+id+"&size="+f.size+"&name="+Uri.encode(f.name);
- JSONObject r=new JSONObject(get(url));long off=r.getLong("offset");
- if(r.getBoolean("done"))continue;
- try(InputStream in=ctx.getContentResolver().openInputStream(f.uri)){
- long skip=off;while(skip>0){long k=in.skip(skip);if(k<=0){if(in.read()<0)throw new EOFException();k=1;}skip-=k;}
- while(off<f.size){
- if(Thread.currentThread().isInterrupted())throw new InterruptedException();
- progress.show("上传 "+(off*100/f.size)+"% · "+title);
- byte[] b=new byte[(int)Math.min(2097152,f.size-off)];new DataInputStream(in).readFully(b);
- r=new JSONObject(new String(request(url+"&offset="+off,b,0,0),"UTF-8"));if(r.getLong("offset")!=off+b.length)throw new IOException("进度不一致，请重试");off+=b.length;
- }
- if(!r.getBoolean("done"))throw new IOException("归档未确认");
- }
- }
- progress.show("本次检查完成 · "+idx+" 个文件");
- }}
- void release(String id,String name,long size)throws Exception{
- synchronized(lock){
- for(Doc f:files(Uri.parse(prefs.getString("folder","")))){
- if(f.name.equals(name)&&f.size==size){
- if(!id.equals(new JSONObject(get("/verify?id="+id)).getString("verified"))||!id.equals(sha(f)))throw new IOException("校验不符，保留原件");
- if(!DocumentsContract.deleteDocument(ctx.getContentResolver(),f.uri))throw new IOException("系统未允许清理");
- return;
- }}
- throw new IOException("所选目录中没有同名同大小的原件");
- }}
-}
 
+ static final Object lock=new Object();
+
+ String sha(Doc f)throws Exception {
+    MessageDigest m=MessageDigest.getInstance("SHA-256");
+    long total=0;
+    try(InputStream in=ctx.getContentResolver().openInputStream(f.uri)){
+        if(in==null)throw new FileNotFoundException(f.name);
+        byte[] b=new byte[262144];
+        int n;
+        while((n=in.read(b))!=-1){
+            Library.check();
+            m.update(b,0,n);
+            total+=n;
+        }
+    }
+    if(total!=f.size)throw new IOException("文件大小变化，请重试");
+    return hex(m.digest());
+ }
+
+ // New media permissions never imply permission to back up more categories.
+ void checkTask(int mask, boolean scheduled)throws Exception {
+    Library.check();
+    if(mask!=Library.mask(prefs)||!cfg.getString("pin").equals(new JSONObject(prefs.getString("config","{}")).optString("pin")))
+        throw new InterruptedException("备份来源已改变");
+    if(scheduled&&(!prefs.getBoolean("auto",false)||prefs.getInt("scheduledScope",Groups.CUSTOM_BIT)!=mask))
+        throw new InterruptedException("定期任务已更新");
+ }
+ String sync(int mask,boolean scheduled,Progress progress)throws Exception {
+    synchronized(lock){
+        checkTask(mask,scheduled);
+        if(mask==0)throw new IOException("请先选择备份范围");
+        progress.show("读取所选媒体…");
+        Library snap=Library.scan(ctx,prefs,mask);
+        int missing=snap.missing(mask);
+        if(missing!=-1)throw new IOException("请检查"+Groups.TYPES[missing]+"权限或调整备份范围");
+        if(snap.docs.isEmpty())return "所选范围暂时没有可上传的文件";
+        progress.show("核对 NAS 归档…");
+        Set<String> stored=new HashSet<>();
+        JSONArray remote=new JSONArray(get("/list"));
+        for(int i=0;i<remote.length();i++)stored.add(remote.getJSONObject(i).getString("ID"));
+        int idx=0,added=0,existing=0,missed=0;
+        try(ArchiveIndex index=new ArchiveIndex(ctx,pin)) {
+            for(Doc f:snap.docs){
+                checkTask(mask,scheduled);
+                String title=(++idx)+"/"+snap.docs.size()+" · "+f.name;
+                String id=index.known(f);
+                if(id!=null&&stored.contains(id)){existing++;continue;}
+                progress.show("校验 "+title);
+                try {
+                    id=sha(f);
+                    checkTask(mask,scheduled);
+                    if(stored.contains(id)){existing++;}
+                    else {
+                        if(sendFile(f,id,mask,scheduled,title,progress))added++;
+                        else existing++;
+                        stored.add(id);
+                    }
+                    index.remember(f,id);
+                } catch(FileNotFoundException|SecurityException fileGone){missed++;}
+            }
+        }
+        return "新增 "+added+" 个 · 已有 "+existing+" 个"+(missed==0?"":" · 无法读取 "+missed+" 个");
+    }
+ }
+ boolean sendFile(Doc f,String id,int mask,boolean scheduled,String title,Progress progress)throws Exception {
+    String url="/upload?id="+id+"&size="+f.size+"&name="+Uri.encode(f.name);
+    JSONObject r=new JSONObject(get(url));
+    long off=r.getLong("offset");
+    if(r.getBoolean("done"))return false;
+    if(off<0||off>=f.size)throw new IOException("NAS 续传位置无效");
+    try(InputStream in=ctx.getContentResolver().openInputStream(f.uri)){
+        if(in==null)throw new FileNotFoundException(f.name);
+        long skip=off;
+        while(skip>0){
+            Library.check();
+            long k=in.skip(skip);
+            if(k<=0){if(in.read()<0)throw new EOFException();k=1;}
+            skip-=k;
+        }
+        DataInputStream data=new DataInputStream(in);
+        while(off<f.size){
+            checkTask(mask,scheduled);
+            progress.show("上传 "+(off*100/f.size)+"% · "+title);
+            byte[] b=new byte[(int)Math.min(2097152,f.size-off)];
+            data.readFully(b);
+            r=new JSONObject(new String(request(url+"&offset="+off,b,0,0),"UTF-8"));
+            if(r.getLong("offset")!=off+b.length)throw new IOException("进度不一致，请重试");
+            off+=b.length;
+        }
+        if(!r.getBoolean("done"))throw new IOException("归档未确认");
+        return true;
+    }
+ }
+ void verify(Doc doc,String id)throws Exception {
+    synchronized(lock){
+        if(!id.equals(new JSONObject(get("/verify?id="+id)).getString("verified"))||!id.equals(sha(doc)))
+            throw new IOException("校验不符，保留原件");
+    }
+ }
+ void releaseFolder(Doc doc,String id)throws Exception {
+    synchronized(lock){
+        if(doc.group!=Groups.CUSTOM)throw new IOException("请选择自定义目录中的文件");
+        verify(doc,id);
+        if(!DocumentsContract.deleteDocument(ctx.getContentResolver(),doc.uri))
+            throw new IOException("系统未允许清理");
+    }
+ }
+}

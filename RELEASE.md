@@ -1,12 +1,12 @@
-# 桃夭云盘 0.1 · 单设备直连预览
+# 桃夭云盘 0.2 · 手机媒体库
 
-一台 Android 手机与 Windows 归档服务配对，在局域网或可达的 IPv6 网络直连。
+读取已授权的相册照片、视频和音频，在手机选择需要归档的媒体。
 
 ## 下载
 
-- `TaoDrive-Windows-0.1.zip` 用于Windows NAS 服务端安装。
-- `TaoDrive-0.1.apk` 用于Android 手机历史版安装。
-- `TaoDrive-source-0.1.zip` 用于查看或继续开发本版工程。
+- `TaoDrive-Windows-0.2.zip` 用于Windows NAS 服务端安装。
+- `TaoDrive-0.2.apk` 用于Android 手机历史版安装。
+- `TaoDrive-source-0.2.zip` 用于查看或继续开发本版工程。
 
 ## 安装与升级
 

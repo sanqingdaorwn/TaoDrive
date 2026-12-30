@@ -1,8 +1,38 @@
 package cn.taodrive;
+
 import android.app.job.*;
-public class SyncJob extends JobService{
- Thread t;
- public boolean onStartJob(JobParameters p){
- t=new Thread(()->{boolean retry=false;try{Link l=new Link(this,null);if(l.prefs.getBoolean("auto",false))l.sync(s->{});}catch(Exception e){retry=true;}if(!Thread.currentThread().isInterrupted())jobFinished(p,retry);});t.start();return true;}
- public boolean onStopJob(JobParameters p){if(t!=null)t.interrupt();return true;}
+import android.content.SharedPreferences;
+
+public class SyncJob extends JobService {
+    volatile Thread task;
+    public boolean onStartJob(JobParameters p) {
+        task=new Thread(()->{
+            boolean retry=false;
+            SharedPreferences prefs=getSharedPreferences("vault",0);
+            String message="";
+            try {
+                Link link=new Link(this,null);
+                if(prefs.getBoolean("auto",false)){
+                    int mask=prefs.getInt("scheduledScope",Groups.CUSTOM_BIT);
+                    message=link.sync(mask,true,s->{});
+                }
+            } catch(InterruptedException cancelled){
+                message="上次定期备份已取消";
+            } catch(Exception e){
+                retry=true;message="未完成 · "+e.getMessage();
+            }
+            if(task==Thread.currentThread()){
+                if(!message.isEmpty())prefs.edit().putString("report",message)
+                    .putLong("reportTime",System.currentTimeMillis()).apply();
+                jobFinished(p,retry);
+            }
+        },"TaoDrive-periodic");
+        task.start();
+        return true;
+    }
+    public boolean onStopJob(JobParameters p){
+        Thread old=task;task=null;
+        if(old!=null)old.interrupt();
+        return true;
+    }
 }

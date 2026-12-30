@@ -1,92 +1,672 @@
 package cn.taodrive;
+
 import android.app.*;
 import android.app.job.*;
 import android.content.*;
-import android.content.pm.*;
-import android.os.*;
+import android.database.ContentObserver;
 import android.graphics.*;
-import android.graphics.drawable.*;
+import android.net.Uri;
+import android.os.*;
+import android.provider.*;
 import android.view.*;
 import android.widget.*;
-import android.net.Uri;
-import android.media.*;
-import java.io.*;import java.security.MessageDigest;
+import java.io.*;
+import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.*;
 import org.json.*;
+import static cn.taodrive.Groups.*;
 
-public class Main extends Activity{
- LinearLayout root,items; TextView state,space;SharedPreferences prefs;Link link;
- ExecutorService worker=Executors.newSingleThreadExecutor();
- static final int INK=0xff163d39,GREEN=0xff087966,PAPER=0xfff0f5f2;
- int dp(int d){return Math.round(d*getResources().getDisplayMetrics().density);}
- GradientDrawable bg(int color,int radius){GradientDrawable g=new GradientDrawable();g.setColor(color);g.setCornerRadius(dp(radius));return g;}
- LinearLayout box(LinearLayout parent,int dir){LinearLayout l=new LinearLayout(this);l.setOrientation(dir);if(parent!=null)parent.addView(l,new LinearLayout.LayoutParams(-1,-2));return l;}
- TextView txt(LinearLayout l,String s,int size,int color){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);v.setPadding(0,dp(5),0,dp(5));l.addView(v);return v;}
- TextView btn(LinearLayout l,String s,View.OnClickListener action){TextView v=txt(l,s,15,Color.WHITE);v.setGravity(Gravity.CENTER);v.setBackground(bg(GREEN,13));v.setOnClickListener(action);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(l.getOrientation()==0?0:-1,dp(49),l.getOrientation()==0?1:0);p.setMargins(0,dp(6),dp(5),dp(6));v.setLayoutParams(p);return v;}
- void msg(String s){runOnUiThread(()->{if(state!=null)state.setText(s);});}
- interface Work{void run()throws Exception;}
- void async(Work w){worker.execute(()->{try{w.run();}catch(Exception e){msg("未完成 · "+e.getMessage());}});}
- public void onCreate(Bundle b){super.onCreate(b);prefs=getSharedPreferences("vault",0);home();}
- void home(){
- ScrollView sc=new ScrollView(this);sc.setBackgroundColor(PAPER);sc.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(0,i.getSystemWindowInsetTop(),0,i.getSystemWindowInsetBottom());return i;});
- root=box(null,1);root.setPadding(dp(20),dp(20),dp(20),dp(35));sc.addView(root);setContentView(sc);
- txt(root,"TAO   /   P2P 直连",13,GREEN);
- txt(root,"桃夭云盘",30,INK).setTypeface(Typeface.DEFAULT_BOLD);
- LinearLayout card=box(root,1);card.setBackground(bg(INK,22));card.setPadding(dp(20),dp(16),dp(20),dp(18));
- space=txt(card,"我的归档",23,Color.WHITE);state=txt(card,"等待连接",14,0xffbfe5d7);
- if(!prefs.contains("config")){
- state.setText("在 NAS 上运行 TaoDrive.exe，打开 TaoVault 中的 Pair.html。");
- txt(root,"连接你的 NAS",21,INK);txt(root,"扫描电脑屏幕上的一次性二维码。文件传输使用加密连接，归档后保留手机原件。",16,INK);
- btn(root,"扫码配对",v->scan());return;
- }
- try{link=new Link(this,null);}catch(Exception e){msg("请重新配对");}
- LinearLayout row=box(root,0);btn(row,"选择目录",v->choose());btn(row,"立即归档",v->sync());btn(row,"刷新",v->refresh());
- String folder=prefs.getString("folder",null);
- txt(root,folder==null?"尚未选择上传目录":"来源 · "+android.provider.DocumentsContract.getTreeDocumentId(Uri.parse(folder)),14,INK);
- Switch auto=new Switch(this);auto.setText("定期归档 · 仅非计费网络");auto.setTextColor(INK);auto.setChecked(prefs.getBoolean("auto",false));auto.setEnabled(folder!=null);root.addView(auto);
- auto.setOnCheckedChangeListener((v,on)->schedule(on));
- txt(root,"仅处理所选目录第一层。手动归档可用流量。",13,GREEN);
- txt(root,"云端文件",21,INK).setTypeface(Typeface.DEFAULT_BOLD);items=box(root,1);
- btn(root,"重新扫码配对",v->new AlertDialog.Builder(this).setMessage("重新配对将重置本机的目录选择和定期任务。").setPositiveButton("扫码",(d,i)->scan()).setNegativeButton("取消",null).show());
- refresh();
- }
- void schedule(boolean on){JobScheduler j=getSystemService(JobScheduler.class);j.cancel(28);
- if(on){int res=j.schedule(new JobInfo.Builder(28,new ComponentName(this,SyncJob.class)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED).setPeriodic(3600000L).setPersisted(true).build());if(res!=JobScheduler.RESULT_SUCCESS){msg("系统未允许后台任务");on=false;}}
- prefs.edit().putBoolean("auto",on).apply();}
- void scan(){if(checkSelfPermission("android.permission.CAMERA")!=0)requestPermissions(new String[]{"android.permission.CAMERA"},7);else startActivityForResult(new Intent(this,Scan.class),1);}
- public void onRequestPermissionsResult(int i,String[] p,int[] r){if(i==7&&r.length>0&&r[0]==0)scan();}
- void choose(){startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(195),2);}
- protected void onActivityResult(int n,int result,Intent data){super.onActivityResult(n,result,data);if(result!=-1||data==null)return;
- if(n==3&&pending!=null){String id=pending;Uri dst=data.getData();async(()->{MessageDigest md=MessageDigest.getInstance("SHA-256");long len=0;JSONArray files=new JSONArray(link.get("/list"));for(int j=0;j<files.length();j++){JSONObject f=files.getJSONObject(j);if(id.equals(f.getString("ID")))len=f.getLong("Size");}if(len==0)throw new IOException("归档不可用");try(OutputStream out=getContentResolver().openOutputStream(dst,"wt")){for(long pos=0;pos<len;){byte[] b=link.request("/file?id="+id,null,pos,(int)Math.min(2097152,len-pos));if(b.length==0)throw new EOFException();out.write(b);md.update(b);pos+=b.length;msg("正在下载 "+pos*100/len+"%");}}if(!id.equals(Link.hex(md.digest())))throw new IOException("下载校验未通过，请重新下载");msg("下载完成，校验通过");});}
- if(n==1){msg("正在验证服务器证书…");async(()->{Link x=new Link(this,data.getStringExtra("qr"));x.pair();runOnUiThread(()->{schedule(false);home();});});}
- if(n==2){try{Uri uri=data.getData();getContentResolver().takePersistableUriPermission(uri,data.getFlags()&3);schedule(false);prefs.edit().putString("folder",uri.toString()).apply();home();}catch(Exception e){msg("无法获得目录权限");}}
- }
- void sync(){if(!prefs.contains("folder")){choose();return;}
- new AlertDialog.Builder(this).setTitle("归档当前目录？").setMessage("会读取第一层所有非空文件，包括视频。可能产生移动流量。请保持应用在前台，中断后可再次归档续传。").setPositiveButton("开始",(d,i)->async(()->{link.sync(this::msg);refresh();})).setNegativeButton("取消",null).show();}
- static String size(long n){return n>=1073741824?String.format(Locale.US,"%.2f GB",n/1073741824d):String.format(Locale.US,"%.1f MB",n/1048576d);}
- void refresh(){msg("正在连接 NAS…");async(()->{JSONArray a=new JSONArray(link.get("/list"));runOnUiThread(()->{
- try{items.removeAllViews();long total=0;for(int i=0;i<a.length();i++){
- JSONObject x=a.getJSONObject(i);String name=x.getString("Name"),id=x.getString("ID");long bytes=x.getLong("Size");total+=bytes;
- LinearLayout l=box(items,1);l.setBackground(bg(Color.WHITE,15));l.setPadding(dp(14),dp(9),dp(9),dp(8));((LinearLayout.LayoutParams)l.getLayoutParams()).bottomMargin=dp(10);
- txt(l,name,16,INK).setTypeface(Typeface.DEFAULT_BOLD);txt(l,size(bytes)+"   ·   "+new java.text.SimpleDateFormat("yyyy.MM.dd HH:mm",Locale.CHINA).format(new Date(x.getLong("When"))),13,GREEN);
- LinearLayout actions=box(l,0);btn(actions,"在线查看",v->preview(id,name,bytes));btn(actions,"另存到手机",v->save(id,name));if(prefs.contains("folder"))btn(actions,"清理本地",v->clean(id,name,bytes)).setBackground(bg(0xff945040,12));
- }
- if(a.length()==0)txt(items,"还没有文件。选好手机目录后，点击「立即归档」。",15,INK);
- space.setText(a.length()+" 个文件   ·   "+size(total));msg("直连中  ·  "+link.host);
- }catch(Exception e){msg(e.toString());}
- });});}
- void clean(String id,String name,long n){new AlertDialog.Builder(this).setTitle("永久删除手机原件？").setMessage(name+"\n\n仅在 NAS 与手机 SHA-256 均匹配时删除。云盘归档保留。若目录仍在 Syncthing 双向同步中，删除可能传播到其他设备。请先退出旧同步并另留备份。").setNegativeButton("保留",null).setPositiveButton("校验并删除",(d,i)->{msg("正在复核两端原件…");async(()->{link.release(id,name,n);msg("已清理手机原件 · 云端保留");});}).show();}
- String pending;
- void save(String id,String name){pending=id;startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,name),3);}
- void preview(String id,String name,long bytes){
- if(name.toLowerCase(Locale.ROOT).matches(".*\\.(jpg|jpeg|png|webp|heic|gif|bmp)$")){
- if(bytes>32*1024*1024){msg("图片超过 32 MB，请另存查看");return;}
- async(()->{byte[] b=link.request("/file?id="+id,null,0,0);BitmapFactory.Options op=new BitmapFactory.Options();op.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(b,0,b.length,op);op.inJustDecodeBounds=false;op.inSampleSize=1;while(Math.max(op.outWidth,op.outHeight)/op.inSampleSize>2400)op.inSampleSize*=2;
- Bitmap bm=BitmapFactory.decodeByteArray(b,0,b.length,op);if(bm==null)throw new IOException("图片格式不支持");runOnUiThread(()->{ImageView v=new ImageView(this);v.setImageBitmap(bm);v.setAdjustViewBounds(true);new AlertDialog.Builder(this).setView(v).show();});});return;}
- if(!name.toLowerCase(Locale.ROOT).matches(".*\\.(mp4|mov|webm|mkv|m4v|3gp|mp3|m4a|aac|wav|ogg|flac)$")){msg("请另存到手机后打开");return;}
- startActivity(new Intent(this,Player.class).putExtra("id",id).putExtra("size",bytes));}
- protected void onDestroy(){worker.shutdownNow();super.onDestroy();}
+public class Main extends DriveUi {
+    final Handler ui=new Handler(Looper.getMainLooper());
+    final ExecutorService scanner=Executors.newSingleThreadExecutor(), tasks=Executors.newSingleThreadExecutor(),
+            network=Executors.newSingleThreadExecutor(), thumbs=Executors.newFixedThreadPool(2);
+    SharedPreferences prefs;
+    Link link;
+    Library lib;
+    List<Cloud> cloud=Collections.emptyList();
+    int page=0, filter=-1, epoch=0, connection=0, requestGeneration=0;
+    boolean busy, online, checking, cloudTab, visible, observing, registering;
+    String status="",networkError="",pending,album="";
+    ScrollView sc;
+    LinearLayout root,body;
+    TextView badge,report,summary,summarySize;
+    Switch auto;
+    Future<?> scanTask,transfer;
+    Runnable rescan=()->scanLocal();
+    ContentObserver observer=new ContentObserver(ui){
+        public void onChange(boolean self){
+            if(visible&&!registering){ui.removeCallbacks(rescan);ui.postDelayed(rescan,900);}
+        }
+    };
+    static final class Cloud {
+        final String name,id;
+        final long size,time;
+        Cloud(JSONObject f)throws Exception{
+            name=f.getString("Name");id=f.getString("ID");size=f.getLong("Size");time=f.getLong("When");
+        }
+    }
+    boolean live(){return !isFinishing()&&!isDestroyed();}
+    public void onCreate(Bundle state){
+        super.onCreate(state);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR |
+                (Build.VERSION.SDK_INT>=27?View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0));
+        getWindow().setStatusBarColor(PAPER);getWindow().setNavigationBarColor(WHITE);
+        prefs=getSharedPreferences("vault",0);
+        if(state!=null){pending=state.getString("pending");page=state.getInt("page");cloudTab=state.getBoolean("cloud");filter=state.getInt("filter",-1);}
+        open();
+    }
+    protected void onSaveInstanceState(Bundle out){
+        super.onSaveInstanceState(out);out.putString("pending",pending);out.putInt("page",page);
+        out.putBoolean("cloud",cloudTab);out.putInt("filter",filter);
+    }
+    void open(){
+        if(prefs.contains("config")){
+            try{link=new Link(this,null);}catch(Exception invalid){status="配对信息不可用，请重新扫码";link=null;}
+        }
+        registering=link!=null&&!prefs.getBoolean("intro2",false);
+        render(false);
+    }
+    protected void onResume(){
+        super.onResume();visible=true;
+        if(link!=null&&!registering){
+            if(lib!=null)for(int t=0;t<4;t++)if(lib.permission[t]!=Library.access(this,t)){
+                lib=null;album="";render(false);break;
+            }
+            scanLocal();refreshCloud(false);
+        }
+    }
+    protected void onPause(){
+        visible=false;ui.removeCallbacks(rescan);super.onPause();
+    }
+    protected void onDestroy(){
+        if(observing)getContentResolver().unregisterContentObserver(observer);
+        ui.removeCallbacksAndMessages(null);scanner.shutdownNow();tasks.shutdownNow();network.shutdownNow();thumbs.shutdownNow();super.onDestroy();
+    }
+    public void onBackPressed(){
+        if(page!=0 && !registering){go(0);return;}
+        if(busy){moveTaskToBack(true);return;}
+        super.onBackPressed();
+    }
+    void scanLocal(){
+        if(link==null||registering)return;
+        if(!observing){
+            try{getContentResolver().registerContentObserver(Uri.parse("content://media"),true,observer);observing=true;}
+            catch(SecurityException ignored){}
+        }
+        if(scanTask!=null)scanTask.cancel(true);
+        final int ticket=++epoch;
+        scanTask=scanner.submit(()->{
+            try {
+                Library next=Library.scan(this,prefs,-1);
+                ui.post(()->{if(ticket==epoch&&live()&&!registering){lib=next;render(true);}});
+            }catch(InterruptedException ignored){}
+        });
+    }
+    void refreshCloud(boolean force){
+        if(link==null||checking || (!force&&online&&SystemClock.elapsedRealtime()-lastCloud<20000))return;
+        checking=true;paintBadge();
+        final int ticket=++requestGeneration;
+        final Link nas=link;
+        network.execute(()->{
+            List<Cloud> next=new ArrayList<>();
+            try {
+                JSONArray list=new JSONArray(nas.get("/list"));
+                for(int i=0;i<list.length();i++)next.add(new Cloud(list.getJSONObject(i)));
+                ui.post(()->{
+                    if(!live()||ticket!=requestGeneration)return;
+                    checking=false;online=true;cloud=next;networkError="";lastCloud=SystemClock.elapsedRealtime();
+                    if(page!=0&&!registering)render(true);else paintBadge();
+                });
+            }catch(Exception e){
+                ui.post(()->{
+                    if(!live()||ticket!=requestGeneration)return;
+                    checking=false;online=false;cloud=Collections.emptyList();networkError=reason(e);
+                    if(page!=0&&!registering)render(true);else paintBadge();
+                });
+            }
+        });
+    }
+    long lastCloud;
+    void paintBadge(){
+        if(badge==null)return;
+        badge.setText(checking?"连接中":online?"●  已直连":"重试连接");
+        badge.setTextColor(online||checking?GREEN:RED);
+        badge.setBackground(touch(online||checking?MINT:0xffffeade,18));
+    }
+    void go(int dest){
+        page=dest;render(false);
+        if(page!=0)refreshCloud(false);
+    }
+    void render(boolean keep){
+        if(!live())return;
+        int y=keep&&sc!=null?sc.getScrollY():0;
+        int first=keep&&listView!=null?listView.getFirstVisiblePosition():0;
+        int dy=first!=0&&listView.getChildCount()>0?listView.getChildAt(0).getTop():0;
+        root=col(null);root.setBackgroundColor(PAPER);
+        root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),
+            i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
+        sc=null;badge=report=summary=summarySize=null;auto=null;listView=null;
+        setContentView(root);
+        boolean intro=link==null||registering;
+        if(!intro){
+            LinearLayout head=row(root);pad(head,18,10);glyph(head,LEAF,GREEN,27);
+            TextView label=bold(head,new String[]{"桃夭云盘","相册与文件","传输","我的"}[page],21,INK);
+            weight(label);margins(label,8,0,4,0);
+            badge=bold(head,"",12,GREEN);pad(badge,12,7);paintBadge();
+            badge.setOnClickListener(v->{if(online){cloudTab=true;filter=-1;album="";go(1);}else{refreshCloud(true);toast("正在重新连接 NAS");}});
+        }
+        if(!intro&&page==1){
+            gallery();listView.setSelectionFromTop(first,dy);
+        }else{
+            sc=new ScrollView(this);sc.setFillViewport(true);sc.setVerticalScrollBarEnabled(false);
+            root.addView(sc,params(MATCH,0));weight(sc);
+            body=col(null);body.setPadding(dp(18),dp(4),dp(18),dp(24));sc.addView(body);
+            if(intro)intro();
+            else if(page==0)dashboard();
+            else if(page==2)transfers();
+            else settings();
+            if(y>0){ScrollView old=sc;old.post(()->old.scrollTo(0,y));}
+        }
+        if(!intro){
+            if(page==0)foot();
+            navigation();
+        }
+    }
+    void navigation(){
+        line(root);
+        LinearLayout tabs=row(root);tabs.setBackgroundColor(WHITE);pad(tabs,4,4);
+        String[] labels={"首页","相册","传输","我的"};
+        for(int i=0;i<4;i++){
+            int target=i;boolean on=page==i;
+            LinearLayout tab=col(tabs);weight(tab);tab.setGravity(Gravity.CENTER);pad(tab,1,4);
+            tab.setMinimumHeight(dp(50));tab.setBackground(touch(0,13));
+            int ink=on?GREEN:MUTED;
+            glyph(tab,HOME+i,ink,22);gap(tab,3);
+            TextView txt=txt(tab,labels[i],12,ink);txt.setGravity(Gravity.CENTER);
+            if(on)txt.setTypeface(Typeface.DEFAULT_BOLD);
+            tab.setSelected(on);
+            tab.setOnClickListener(v->{if(target==1){cloudTab=false;filter=-1;album="";}go(target);});
+        }
+    }
+    void intro(){
+        gap(body,30);glyph(body,LEAF,GREEN,51);gap(body,20);
+        bold(body,link==null?"桃夭云盘":"选择媒体访问范围",27,INK);
+        gap(body,11);
+        if(link==null){
+            txt(body,"手机与 NAS 加密直连，原片存到自己的硬盘。",15,MUTED);
+            gap(body,25);LinearLayout c=card(body);
+            info(c,NAS,"在电脑上运行 TaoDrive.exe","请保持服务窗口开启",null);line(c);
+            info(c,QR,"打开 TaoVault 中的 Pair.html","用手机扫描 10 分钟内有效的配对码",null);
+            gap(body,22);
+            button(body,"扫码连接 NAS",v->scanQR());gap(body,10);
+            action(body,"相机权限设置",v->systemSettings());
+        }else{
+            txt(body,"NAS 已配对。授权后在本机整理分类和统计，上传前由你选择备份范围。",15,MUTED);
+            gap(body,24);LinearLayout c=card(body);
+            info(c,PHOTO,"照片和视频","相机、截图、录屏及其他相册",null);line(c);
+            info(c,AUDIO,"音乐和录音","读取系统媒体库中的音频文件",null);
+            gap(body,20);
+            button(body,"授权媒体并进入首页",v->ask(true,true));
+            if(Build.VERSION.SDK_INT>=33)action(body,"只授权照片和视频",v->ask(true,false));
+            action(body,"暂时跳过",v->finishIntro());
+            gap(body,12);
+            txt(body,"可在「我的」中调整授权。只选择部分照片时，仅统计已选内容。",13,MUTED);
+        }
+        report=txt(body,status,13,RED);
+    }
+    void finishIntro(){
+        prefs.edit().putBoolean("intro2",true).apply();registering=false;page=0;render(false);
+        scanLocal();refreshCloud(false);
+    }
+    void systemSettings(){
+        startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));
+    }
+    void ask(boolean visual,boolean audio){
+        requestPermissions(Library.requests(Build.VERSION.SDK_INT,visual,audio),8);
+    }
+    void scanQR(){
+        if(busy)return;
+        if(!Library.granted(this,"android.permission.CAMERA"))requestPermissions(new String[]{"android.permission.CAMERA"},7);
+        else startActivityForResult(new Intent(this,Scan.class),1);
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] perms,int[] res){
+        super.onRequestPermissionsResult(code,perms,res);
+        if(code==7){
+            if(res.length>0&&res[0]==0)scanQR();else toast("扫码需要相机权限");
+        }else if(code==8){
+            if(registering)finishIntro();else{lib=null;album="";render(true);scanLocal();}
+            boolean any=false;for(int r:res)if(r==0)any=true;
+            if(!any)toast("尚未授权，可在「我的」中打开系统权限设置");
+        }
+    }
+    void choose(){
+        if(!busy)startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(195),2);
+    }
+    String detail(int k){
+        if(lib==null)return "扫描中…";
+        if(lib.unavailable[k])return k==FOLDER?"重新选目录":"读取失败";
+        if(lib.permission[k]==0)return k==FOLDER?"选择目录":"点击授权";
+        return count(lib.number[k])+UNITS[k]+" · "+size(lib.volume[k]);
+    }
+    void tile(LinearLayout r,int k) {
+        LinearLayout t=col(r);weight(t);pad(t,13,12);t.setBackground(touch(WHITE,17));
+        if(k%2==0)margins(t,0,0,5,0);else margins(t,5,0,0,0);
+        LinearLayout top=row(t);
+        View icon=glyph(top,k,TINT[k],33);icon.setBackground(bg(Groups.PALE[k],11));pad(icon,6,6);
+        TextView title=bold(top,TYPES[k],15,INK);weight(title);margins(title,9,0,1,0);glyph(top,ARROW,MUTED,15);
+        gap(t,8);
+        txt(t,detail(k),13,MUTED);
+        t.setOnClickListener(v->{
+            if(k==FOLDER && (!prefs.contains("folder")||(lib!=null&&lib.unavailable[k]))){choose();return;}
+            if(k!=FOLDER && Library.access(this,k)==0){ask(k!=AUDIO,k==AUDIO);return;}
+            filter=k;cloudTab=false;album="";go(1);
+        });
+    }
+    void dashboard(){
+        storage(body);
+        LinearLayout top=heading(body,"本机媒体");
+        action(top,"重新扫描",v->{scanLocal();refreshCloud(true);toast("正在扫描本机媒体");});
+        LinearLayout first=row(body);tile(first,PHOTO);tile(first,VIDEO);gap(body,10);
+        LinearLayout second=row(body);tile(second,AUDIO);tile(second,FOLDER);
+        if(Library.access(this,PHOTO)==1||Library.access(this,VIDEO)==1){
+            action(body,"照片和视频为部分授权 · 调整范围",v->ask(true,false));
+        }
+        LinearLayout title=heading(body,"自动备份");
+        auto=toggle(title,prefs.getBoolean("auto",false),"定期备份",this::enableAuto);
+        txt(body,"仅非计费网络定期备份。下方选择也用于立即同步。",12,MUTED);
+        gap(body,10);
+        LinearLayout c=card(body);
+        for(int g=0;g<LABELS.length;g++){
+            if(g>0)line(c);
+            final int group=g;int k=KIND[g];
+            boolean allowed=Library.access(this,k)>0&&(lib==null||!lib.unavailable[k]);
+            LinearLayout r=row(c);r.setMinimumHeight(dp(55));
+            View small=glyph(r,k,TINT[k],19);margins(small,0,0,11,0);
+            LinearLayout words=col(r);weight(words);txt(words,LABELS[g],15,INK);gap(words,3);
+            txt(words,!allowed?detail(k):lib==null?"正在扫描":count(lib.count[g])+" "+UNITS[k]+" · "+size(lib.bytes[g]),12,MUTED);
+            boolean chosen=selected(Library.mask(prefs),group);
+            if(!allowed&&!chosen){
+                action(r,k==FOLDER?"选择":"授权",v->{if(k==FOLDER)choose();else ask(k!=AUDIO,k==AUDIO);});
+            }else{
+                Switch s=toggle(r,chosen,LABELS[g],(v,on)->{
+                    int mask=Library.mask(prefs);
+                    if(busy){v.setChecked(selected(mask,group));return;}
+                    if(on==selected(mask,group))return;
+                    setMask(on?mask|(1<<group):mask&~(1<<group));
+                    if(!allowed)render(true);
+                });
+                s.setEnabled(!busy);
+                r.setOnClickListener(v->{if(s.isEnabled())s.toggle();});
+            }
+        }
+        gap(body,8);action(body,prefs.contains("folder")?"更换自定义目录":"添加自定义目录",v->choose());
+    }
+    void foot(){
+        LinearLayout tray=col(root);tray.setBackgroundColor(WHITE);pad(tray,16,8);
+        LinearLayout bar=row(tray);LinearLayout text=col(bar);weight(text);
+        summary=bold(text,"",14,INK);gap(text,3);summarySize=txt(text,"",12,MUTED);updateSummary();
+        TextView b=button(bar,busy?"查看进度":"立即同步",v->{if(busy)go(2);else sync();});
+        b.setMinWidth(dp(126));b.setMinHeight(dp(45));
+    }
+    void updateSummary(){
+        if(summary==null)return;
+        int mask=Library.mask(prefs);
+        summary.setText(mask==0?"请选择备份范围":lib==null?"正在扫描":"已选 "+count(lib.sum(mask,false))+" 个文件");
+        summarySize.setText(mask==0?"默认保留手机原件":lib==null?"读取本机媒体库":size(lib.sum(mask,true))+" · 按内容去重");
+    }
+
+    void setMask(int mask){
+        if(prefs.getBoolean("auto",false)){
+            schedule(false);
+            toast("范围已变化，定期备份已暂停，请确认后重新开启");
+            if(auto!=null)auto.setChecked(false);
+        }
+        prefs.edit().putInt("scope",mask).apply();updateSummary();
+    }
+    void schedule(boolean on){
+        JobScheduler jobs=getSystemService(JobScheduler.class);jobs.cancel(28);
+        if(on){
+            JobInfo job=new JobInfo.Builder(28,new ComponentName(this,SyncJob.class))
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED).setPeriodic(3600000L).setPersisted(true).build();
+            if(jobs.schedule(job)!=JobScheduler.RESULT_SUCCESS){toast("系统未允许定期任务");on=false;}
+        }
+        prefs.edit().putBoolean("auto",on).putInt("scheduledScope",on?Library.mask(prefs):0).apply();
+    }
+    void enableAuto(CompoundButton v,boolean on){
+        if(on==prefs.getBoolean("auto",false))return;
+        if(!on){schedule(false);return;}
+        v.setChecked(false);
+        int mask=Library.mask(prefs);
+        if(!ready(mask,false))return;
+        String scope=Groups.title(mask);
+        new AlertDialog.Builder(this).setTitle("开启定期备份？")
+          .setMessage(scope+"\n\n约每小时在非计费网络上检查一次，具体时间由安卓系统安排。授权范围内的现有和新增文件都将上传，手机原件保留。")
+          .setPositiveButton("开启",(d,i)->{if(mask==Library.mask(prefs)){schedule(true);render(true);}})
+          .setNegativeButton("取消",null).show();
+    }
+    boolean ready(int mask,boolean now){
+        if(mask==0){toast("请先在首页勾选至少一类文件");return false;}
+        if(lib==null){toast("正在扫描，请稍候");return false;}
+        int missing=lib.missing(mask);
+        if(missing>=0){toast("请重新授权"+TYPES[missing]+"或关闭对应类别");return false;}
+        if(now&&lib.sum(mask,false)==0){toast("当前范围内没有可上传的文件");return false;}
+        return true;
+    }
+    String reason(Exception e){
+        if(e instanceof InterruptedException)return "已暂停，可再次同步继续";
+        return e.getMessage()==null?"操作未完成，请重试":e.getMessage();
+    }
+    interface Work{String run()throws Exception;}
+    void message(String s){
+        ui.post(()->{if(live()){status=s;if(report!=null)report.setText(s);}});
+    }
+    void perform(String initial,Work w,boolean log){
+        if(busy){toast("上一个任务仍在进行");return;}
+        busy=true;status=initial;render(true);
+        transfer=tasks.submit(()->{
+            String result;
+            boolean ok=false;
+            try{result=w.run();ok=true;}
+            catch(Exception e){result="未完成 · "+reason(e);}
+            final String text=result;final boolean success=ok;
+            if(log)prefs.edit().putString("report",text).putLong("reportTime",System.currentTimeMillis()).apply();
+            ui.post(()->{
+                if(!live())return;
+                busy=false;status=text;
+                if(!success||log||!text.isEmpty())toast(text);
+                render(true);
+                if(log){lastCloud=0;refreshCloud(true);scanLocal();}
+            });
+        });
+    }
+    void sync(){
+        int mask=Library.mask(prefs);
+        if(busy||!ready(mask,true))return;
+        new AlertDialog.Builder(this).setTitle("同步到已配对的 NAS？")
+            .setMessage(Groups.title(mask)+"\n\n共 "+count(lib.sum(mask,false))+" 个文件，约 "+size(lib.sum(mask,true))
+                +"。相同内容只存一份，保留手机原件。手动同步可能使用移动流量，请保持应用在前台。")
+            .setPositiveButton("开始同步",(d,i)->{
+                page=2;
+                perform("准备同步…",()->link.sync(mask,false,this::message),true);
+            }).setNegativeButton("取消",null).show();
+    }
+    void transfers(){
+        LinearLayout c=card(body);pad(c,18,18);
+        bold(c,busy?"正在传输":"备份记录",18,INK);gap(c,10);
+        long time=prefs.getLong("reportTime",0);
+        report=txt(c,busy?status:prefs.getString("report","还没有备份记录"),15,GREEN);
+        if(!busy&&time!=0){gap(c,6);txt(c,date(time),12,MUTED);}
+        gap(body,12);
+        LinearLayout info=card(body);
+        String scopes=Groups.title(Library.mask(prefs));
+        info(info,LIB,"备份范围",scopes.isEmpty()?"去首页选择":scopes,v->go(0));line(info);
+        info(info,SYNC,"定期备份",prefs.getBoolean("auto",false)?"已开启 · 仅非计费网络":"未开启",v->go(0));
+        line(info);info(info,NAS,"NAS 文件",online?cloud.size()+" 个归档":checking?"正在连接":networkError,v->remote());
+        gap(body,18);
+        if(!busy)button(body,"立即同步",v->sync());
+        else txt(body,"请保持应用在前台。中断后再次同步可续传已接收的分块。",13,MUTED);
+        action(body,"刷新连接",v->refreshCloud(true));
+    }
+    String accessText(int k){
+        int a=Library.access(this,k);return a==2?"全部授权":a==1?"部分授权，点此重新选择":"未授权";
+    }
+    void settings(){
+        LinearLayout c=card(body);
+        info(c,NAS,online?"P2P 直连":"连接状态",online?link.host:checking?"连接中":networkError,v->refreshCloud(true));line(c);
+        info(c,LIB,"NAS 文件","在线播放、另存到手机",v->remote());line(c);
+        info(c,QR,"更换配对设备","新配对会重置备份设置",v->{
+            if(busy){toast("请等待当前传输完成");return;}
+            new AlertDialog.Builder(this).setTitle("重新扫码配对？").setMessage("成功后会重置本机备份范围与定期任务。")
+                .setPositiveButton("扫码",(d,i)->scanQR()).setNegativeButton("取消",null).show();
+        });
+        heading(body,"媒体与目录");LinearLayout m=card(body);
+        info(m,PHOTO,"照片 / 视频",accessText(PHOTO)+" / "+accessText(VIDEO),v->ask(true,false));line(m);
+        info(m,AUDIO,"音频",accessText(AUDIO),v->ask(false,true));line(m);
+        info(m,FOLDER,"自定义目录",Library.folderLabel(prefs)+" · 仅第一层",v->choose());line(m);
+        info(m,KEY,"系统权限设置","管理媒体授权和相机权限",v->systemSettings());
+        gap(body,15);txt(body,"桃夭云盘 0.2  ·  仅直连，无中继",13,MUTED);
+        gap(body,8);report=txt(body,status,13,GREEN);
+    }
+    void remote(){cloudTab=true;filter=-1;album="";go(1);}
+    protected void onActivityResult(int n,int result,Intent data){
+        super.onActivityResult(n,result,data);
+        if(n==4){if(result==RESULT_OK){toast("已移到系统回收站，NAS 归档保留");scanLocal();}return;}
+        if(result!=RESULT_OK||data==null)return;
+        if(n==1){
+            perform("正在核对 NAS 证书…",()->{
+                Link next=new Link(this,data.getStringExtra("qr"));
+                synchronized(Link.lock){next.pair();}
+                ui.post(()->{
+                    if(!live())return;
+                    schedule(false);lib=null;online=false;checking=false;requestGeneration++;epoch++;
+                    cloud=Collections.emptyList();status="";page=0;album="";filter=-1;cloudTab=false;open();
+                });
+                return "";
+            },false);
+        }else if(n==2){
+            try{
+                Uri u=data.getData();
+                getContentResolver().takePersistableUriPermission(u,data.getFlags()&3);
+                String prev=prefs.getString("folder",null);
+                setMask(Library.mask(prefs)|CUSTOM_BIT);prefs.edit().putString("folder",u.toString()).apply();
+                if(prev!=null&&!prev.equals(u.toString())){
+                    try{getContentResolver().releasePersistableUriPermission(Uri.parse(prev),3);}catch(SecurityException ignored){}
+                }
+                lib=null;page=0;render(false);scanLocal();
+            }catch(Exception e){toast("无法获得此目录的长期权限");}
+        }else if(n==3&&pending!=null){
+            String id=pending;pending=null;
+            Uri target=data.getData();page=2;
+            perform("正在下载…",()->download(id,target),true);
+        }
+    }
+    String download(String id,Uri dst)throws Exception{
+        MessageDigest md=MessageDigest.getInstance("SHA-256");
+        long length=0;JSONArray files=new JSONArray(link.get("/list"));
+        for(int j=0;j<files.length();j++){
+            JSONObject f=files.getJSONObject(j);if(id.equals(f.getString("ID")))length=f.getLong("Size");
+        }
+        if(length==0)throw new IOException("归档不可用");
+        try(OutputStream out=getContentResolver().openOutputStream(dst,"wt")){
+            for(long pos=0;pos<length;){
+                Library.check();
+                byte[] b=link.request("/file?id="+id,null,pos,(int)Math.min(2097152,length-pos));
+                if(b.length==0)throw new EOFException();
+                out.write(b);md.update(b);pos+=b.length;message("正在下载 "+pos*100/length+"%");
+            }
+        }
+        if(!id.equals(Link.hex(md.digest())))throw new IOException("下载校验未通过，请重新下载");
+        return "下载完成，校验通过";
+    }
+
+    ListView listView;
+    final android.util.LruCache<String,Bitmap> cache=new android.util.LruCache<>(80);
+    void gallery(){
+        LinearLayout head=col(root);pad(head,16,3);
+        LinearLayout segment=row(head);segment.setBackground(bg(0xffe4ede9,14));pad(segment,4,4);
+        for(int i=0;i<2;i++){
+            final boolean remote=i==1;
+            TextView b=bold(segment,remote?"NAS 归档":"手机相册",14,remote==cloudTab?GREEN:MUTED);
+            b.setGravity(Gravity.CENTER);b.setMinHeight(dp(39));weight(b);
+            b.setBackground(touch(remote==cloudTab?WHITE:0,11));
+            b.setOnClickListener(v->{cloudTab=remote;filter=-1;album="";render(false);if(remote)refreshCloud(true);else scanLocal();});
+        }
+        gap(head,7);
+        LinearLayout types=row(head);
+        for(int i=-1;i<4;i++){
+            int k=i;TextView tab=txt(types,i<0?"全部":TYPES[i],14,i==filter?GREEN:MUTED);
+            tab.setGravity(Gravity.CENTER);weight(tab);tab.setMinHeight(dp(42));
+            if(i==filter){tab.setTypeface(Typeface.DEFAULT_BOLD);tab.setBackground(touch(MINT,13));}
+            tab.setOnClickListener(v->{filter=k;album="";render(false);});
+        }
+        List<Object> selected=new ArrayList<>();
+        SortedSet<String> names=new TreeSet<>();
+        long bytes=0;
+        if(cloudTab){
+            for(Cloud f:cloud)if(filter<0||typeOf(f.name)==filter){selected.add(f);bytes+=f.size;}
+        }else if(lib!=null){
+            for(Library.Doc f:lib.docs)if(filter<0||f.type()==filter){
+                names.add(f.album);if(!album.isEmpty()&&!album.equals(f.album))continue;
+                selected.add(f);bytes+=f.size;
+            }
+        }
+        LinearLayout sub=row(head);
+        weight(shortText(txt(sub,count(selected.size())+" 个 · "+size(bytes),13,MUTED)));
+        if(cloudTab)action(sub,"刷新",v->refreshCloud(true));
+        else if(filter==FOLDER)action(sub,"选择目录",v->choose());
+        else if(filter>=0&&Library.access(this,filter)==0)action(sub,"授权",v->ask(filter!=AUDIO,filter==AUDIO));
+        else {
+            TextView chooseAlbum=action(sub,album.isEmpty()?"全部相册  ▾":album+"  ▾",v->{
+                List<String> choices=new ArrayList<>(names);choices.add(0,"全部相册");
+                new AlertDialog.Builder(this).setTitle("按相册查看").setItems(choices.toArray(new String[0]),
+                  (d,i)->{album=i==0?"":choices.get(i);render(false);}).show();
+            });shortText(chooseAlbum).setMaxWidth(dp(170));
+        }
+        if(!cloudTab && (Library.access(this,PHOTO)==1||Library.access(this,VIDEO)==1))
+            action(head,"仅显示已授权内容 · 重新选择",v->ask(true,false));
+        if(selected.isEmpty()){
+            String empty=cloudTab?(checking?"正在连接 NAS…":online?"还没有该分类的归档":networkError)
+                    :lib==null?"正在扫描本机…":filter>=0&&lib.unavailable[filter]?"读取失败，请检查访问权限":
+                    filter==FOLDER&&Library.access(this,FOLDER)==0?"请先选择一个目录":
+                    filter>=0&&Library.access(this,filter)==0?"尚未授权访问"+TYPES[filter]:
+                    filter<0&&Library.access(this,PHOTO)+Library.access(this,VIDEO)+Library.access(this,AUDIO)==0?
+                    "尚未授权媒体访问，请前往「我的」设置":"这个范围内还没有文件";
+            TextView t=txt(head,empty,14,MUTED);t.setGravity(Gravity.CENTER);pad(t,8,25);
+        }
+        listView=new ListView(this);listView.setDivider(null);listView.setPadding(dp(16),0,dp(16),dp(12));
+        listView.setClipToPadding(false);root.addView(listView,params(MATCH,0));weight(listView);
+        listView.setAdapter(new FilesAdapter(selected));
+        listView.setOnItemClickListener((p,v,pos,id)->{
+            Object obj=selected.get(pos);
+            if(obj instanceof Cloud)options((Cloud)obj);
+            else local((Library.Doc)obj);
+        });
+        report=txt(root,busy?status:"",13,GREEN);if(busy)pad(report,16,7);
+    }
+    final class FilesAdapter extends BaseAdapter {
+        final List<Object> items;
+        FilesAdapter(List<Object> files){items=files;}
+        public int getCount(){return items.size();}
+        public Object getItem(int i){return items.get(i);}
+        public long getItemId(int i){return i;}
+        class Holder {
+            TextView title,info,when;
+            FrameLayout slot;
+            ImageView img;
+            View symbol;
+            Future<?> load;
+        }
+        public View getView(int pos,View old,ViewGroup container){
+            Holder h;
+            if(old==null){
+                h=new Holder();LinearLayout wrap=col(null);old=wrap;wrap.setTag(h);
+                LinearLayout r=row(wrap);pad(r,11,11);r.setBackground(touch(WHITE,14));gap(wrap,7);
+                h.slot=new FrameLayout(Main.this);r.addView(h.slot,params(54,54));
+                h.img=new ImageView(Main.this);h.img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                h.slot.addView(h.img,new FrameLayout.LayoutParams(MATCH,MATCH));
+                h.slot.setClipToOutline(true);LinearLayout words=col(r);weight(words);margins(words,12,0,4,0);
+                h.title=shortText(bold(words,"",14,INK));gap(words,4);
+                h.info=shortText(txt(words,"",12,MUTED));gap(words,2);h.when=shortText(txt(words,"",11,MUTED));
+                glyph(r,ARROW,MUTED,15);
+            }else h=(Holder)old.getTag();
+            Object o=items.get(pos);
+            Library.Doc doc=o instanceof Library.Doc?(Library.Doc)o:null;
+            Cloud f=doc==null?(Cloud)o:null;
+            String name=f==null?doc.name:f.name;
+            int kind=doc==null||doc.type()==FOLDER?typeOf(name):doc.type();
+            long time=f==null?doc.modified:f.time;
+            h.title.setText(name);h.info.setText((f==null?doc.album:"NAS 归档")+"   ·   "+size(f==null?doc.size:f.size));
+            h.when.setText(time>0?date(time):"");
+            h.slot.setBackground(bg(Groups.PALE[kind],11));
+            if(h.symbol!=null)h.slot.removeView(h.symbol);
+            h.symbol=new Glyph(kind,TINT[kind]);
+            h.slot.addView(h.symbol,0,new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.CENTER));
+            h.img.setImageDrawable(null);h.img.setTag(doc);
+            if(h.load!=null)h.load.cancel(true);
+            if(doc!=null && kind<=VIDEO && !thumbs.isShutdown()){
+                String key=doc.uri+"|"+doc.modified+"|"+doc.size;
+                Bitmap hit=cache.get(key);
+                if(hit!=null)h.img.setImageBitmap(hit);
+                else h.load=thumbs.submit(()->{
+                    if(Thread.currentThread().isInterrupted())return;
+                    try{
+                        Bitmap bm;
+                        if(Build.VERSION.SDK_INT>=29)bm=getContentResolver().loadThumbnail(doc.uri,new android.util.Size(180,180),null);
+                        else if(doc.type()==PHOTO)bm=MediaStore.Images.Thumbnails.getThumbnail(getContentResolver(),
+                            ContentUris.parseId(doc.uri),MediaStore.Images.Thumbnails.MICRO_KIND,null);
+                        else if(doc.type()==VIDEO)bm=MediaStore.Video.Thumbnails.getThumbnail(getContentResolver(),
+                            ContentUris.parseId(doc.uri),MediaStore.Video.Thumbnails.MICRO_KIND,null);
+                        else return;
+                        if(bm!=null&&!Thread.currentThread().isInterrupted()){
+                            cache.put(key,bm);ui.post(()->{if(live()&&h.img.getTag()==doc)h.img.setImageBitmap(bm);});
+                        }
+                    }catch(Exception ignored){}
+                });
+            }
+            return old;
+        }
+    }
+    void local(Library.Doc d){
+        try{
+            String mime=getContentResolver().getType(d.uri);
+            if(mime==null)mime="*/*";
+            startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(d.uri,mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        }catch(Exception e){toast("没有可预览此文件的应用");}
+    }
+    void options(Cloud f){
+        if(busy){toast("请等待传输结束");return;}
+        List<Library.Doc> matches=new ArrayList<>();
+        if(lib!=null)for(Library.Doc d:lib.docs)
+            if(d.name.equals(f.name)&&d.size==f.size&&(d.type()==FOLDER||Build.VERSION.SDK_INT>=30))matches.add(d);
+        boolean canClean=matches.size()==1;
+        String[] actions=canClean?new String[]{"在线查看","另存到手机","校验并清理本地"}:
+            new String[]{"在线查看","另存到手机"};
+        new AlertDialog.Builder(this).setTitle(f.name).setItems(actions,(d,i)->{
+            if(i==0)preview(f);
+            if(i==1){
+                pending=f.id;
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/octet-stream")
+                    .putExtra(Intent.EXTRA_TITLE,f.name),3);
+            }
+            if(i==2)clean(f,matches.get(0));
+        }).show();
+    }
+    void clean(Cloud f,Library.Doc doc){
+        boolean folder=doc.type()==FOLDER;
+        String effect=folder?"将永久删除自定义目录中的这一个文件。":"将请求系统把这一个文件移到回收站。";
+        new AlertDialog.Builder(this).setTitle("清理本地原件？")
+            .setMessage(doc.album+" / "+doc.name+"\n\n校验通过后，"+effect+"NAS 归档保留。如仍在使用 Syncthing 双向同步，删除会传播，请先停止旧同步并另留备份。")
+            .setNegativeButton("保留",null).setPositiveButton(folder?"核验并永久删除":"核验后继续",(d,i)->
+            perform("正在复核手机与 NAS 内容…",()->{
+                if(folder){link.releaseFolder(doc,f.id);ui.post(this::scanLocal);return "已清理自定义目录中的文件";}
+                if(Build.VERSION.SDK_INT>=30){
+                    link.verify(doc,f.id);
+                    PendingIntent consent=MediaStore.createTrashRequest(getContentResolver(),Collections.singletonList(doc.uri),true);
+                    ui.post(()->{if(live()&&visible)try{startIntentSenderForResult(consent.getIntentSender(),4,null,0,0,0);}
+                        catch(Exception e){toast("系统未允许移入回收站");}});
+                    return "";
+                }
+                return "请在系统相册中管理原件";
+            },false)).show();
+    }
+    void preview(Cloud f){
+        int k=typeOf(f.name);
+        if(k==PHOTO){
+            if(f.size>32*1024*1024){toast("图片超过 32 MB，请另存查看");return;}
+            perform("正在读取图片…",()->{
+                byte[] b=link.request("/file?id="+f.id,null,0,0);
+                BitmapFactory.Options op=new BitmapFactory.Options();op.inJustDecodeBounds=true;
+                BitmapFactory.decodeByteArray(b,0,b.length,op);op.inJustDecodeBounds=false;op.inSampleSize=1;
+                while(Math.max(op.outWidth,op.outHeight)/op.inSampleSize>2400)op.inSampleSize*=2;
+                Bitmap bm=BitmapFactory.decodeByteArray(b,0,b.length,op);
+                if(bm==null)throw new IOException("图片格式不支持");
+                ui.post(()->{if(!live())return;ImageView v=new ImageView(this);v.setImageBitmap(bm);
+                    v.setAdjustViewBounds(true);new AlertDialog.Builder(this).setView(v).show();});
+                return "";
+            },false);
+        }else if(k==VIDEO||k==AUDIO){
+            startActivity(new Intent(this,Player.class).putExtra("id",f.id).putExtra("size",f.size));
+        }else toast("请另存到手机后打开");
+    }
 }
-
-
