@@ -2,14 +2,12 @@ package storage
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"taodrive/internal/pool"
 	"time"
@@ -34,16 +32,17 @@ type history struct {
 }
 type Manager struct {
 	sync.Mutex
-	ops         sync.Mutex
-	freeze      func(bool)
-	settings    config
-	stats       task
-	log         history
-	copyStart   time.Time
-	lastRequest string
-	cache       []volume
-	scanned     time.Time
-	warning     string
+	ops             sync.Mutex
+	checkingObjects bool // protected by ops, prevents relocating objects during a scrub
+	freeze          func(bool)
+	settings        config
+	stats           task
+	log             history
+	copyStart       time.Time
+	lastRequest     string
+	cache           []volume
+	scanned         time.Time
+	warning         string
 }
 type command struct {
 	Action, Letter, Serial, Version, Clock, Request string
@@ -319,6 +318,9 @@ func (m *Manager) act(q command) error {
 	}
 	switch q.Action {
 	case "choose":
+		if m.checkingObjects {
+			return fmt.Errorf("备份盘正在核验，请完成后再换盘")
+		}
 		all, e := m.volumes(true)
 		if e != nil {
 			return e
@@ -446,70 +448,12 @@ func (m *Manager) Manual() error {
 	return m.act(command{Action: "backup", Letter: c.Letter, Serial: c.Serial, Request: time.Now().String()})
 }
 
-// Confirm the newest restore point is readable and include historical media in the scrub.
-func (m *Manager) CheckObjects(progress func(int), fail func(string)) error {
-	m.Lock()
-	c := m.settings
-	m.Unlock()
-	if c.Letter == "" {
-		return nil
-	}
-	vs, e := m.volumes(true)
-	if e != nil {
-		return e
-	}
-	versions, objects, e := repoPaths(c, vs)
-	if e != nil {
-		return e
-	}
-	files, e := names(versions, stampPattern)
-	if e != nil || len(files) == 0 {
-		return fmt.Errorf("未找到备份版本")
-	}
-	snap, e := unpack(join(versions, files[0]), c.Vault)
-	if e != nil {
-		return e
-	}
-	for id, x := range snap.items {
-		if f, err := regular(join(objects, id+".data")); err != nil || f.Size() != x.Size {
-			fail("备份缺失或大小异常 " + id)
-		}
-	}
-	list, e := os.ReadDir(objects)
-	if e != nil {
-		return e
-	}
-	i := 0
-	for _, item := range list {
-		id, ok := strings.CutSuffix(item.Name(), ".data")
-		if !ok || !fileID.MatchString(id) {
-			continue
-		}
-		i++
-		progress(i)
-		path := join(objects, item.Name())
-		if _, err := regular(path); err != nil {
-			fail("备份不可读 " + id)
-			continue
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			fail("备份不可读 " + id)
-			continue
-		}
-		h := sha256.New()
-		_, err = io.Copy(h, f)
-		f.Close()
-		if err != nil || fmt.Sprintf("%x", h.Sum(nil)) != id {
-			fail("备份校验失败 " + id)
-		}
-	}
-	return nil
-}
-
 func (m *Manager) Expand(letter string) error {
 	m.ops.Lock()
 	defer m.ops.Unlock()
+	if m.checkingObjects {
+		return fmt.Errorf("备份盘正在核验，请完成后再扩容")
+	}
 	vs, e := diskList()
 	if e != nil {
 		return e

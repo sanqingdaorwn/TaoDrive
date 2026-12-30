@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Text;
 using System.IO;
 using System.Collections.Generic;
@@ -35,7 +35,7 @@ partial class Desk {
     void SettingsTab(TabPage p){
         string file=Path.Combine(home,"Policy.json");
         var config=new Dictionary<string,int>();
-        try{if(File.Exists(file))config=json.Deserialize<Dictionary<string,int>>(File.ReadAllText(file));}catch{}
+        try{if(File.Exists(file))config=json.Deserialize<Dictionary<string,int>>(File.ReadAllText(file))??config;}catch{}
         Func<string,int> get=k=>config.ContainsKey(k)?config[k]:0;
         var down=Number(p,"NAS 接收限速（MB/s，0 不限）",20,get("in"),0,10000);
         var up=Number(p,"NAS 发送限速（MB/s，0 不限）",64,get("out"),0,10000);
@@ -66,7 +66,8 @@ partial class Desk {
             ids.Clear();list.Items.Clear();
             if(!latest.ContainsKey("Devices"))return;
             foreach(object o in Rows(latest,"Devices")){
-                var d=(Dictionary<string,object>)o;
+                var d=o as Dictionary<string,object>;
+                if(d==null||String.IsNullOrEmpty(S(d,"ID")))continue;
                 ids.Add(S(d,"ID"));
                 DateTime seen=new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddMilliseconds(N(d,"Seen")).ToLocalTime();
                 list.Items.Add(((DateTime.Now-seen).TotalSeconds<90?"活跃":"离线")+"    "+S(d,"Name")+"    "+S(d,"ID")+"    "+(N(d,"Seen")==0?"暂无访问":seen.ToString("MM-dd HH:mm"))+"   "+S(d,"Address"));
@@ -104,22 +105,54 @@ partial class Desk {
     }
     void PoolTab(TabPage p){
         TextAt(p,"扩展存储池",22,22,620,40,15,Ink,true);
-        var storage=Map(latest,"Storage");
-        var drives=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Bounds=new Rectangle(22,94,627,36)};
+        var drives=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Bounds=new Rectangle(22,94,531,36)};
         p.Controls.Add(drives);
-        if(storage.ContainsKey("Choices"))foreach(object o in (object[])storage["Choices"]){
-            var v=(Dictionary<string,object>)o;
-            if(S(v,"Format")=="NTFS"&&(Map(storage,"Target").Count==0||N(v,"Disk")!=N(Map(storage,"Target"),"Disk")))drives.Items.Add(S(v,"Letter")+":   "+S(v,"Label")+"   磁盘 "+S(v,"Disk")+"   可用 "+Unit(N(v,"Free")));
-        }
-        string disks="";
-        if(storage.ContainsKey("Pool"))foreach(object o in (object[])storage["Pool"])disks+=S((Dictionary<string,object>)o,"Letter")+":  ";
-        TextAt(p,"已加入   "+(disks==""?"无":disks),22,145,660,35,10,Ink,true);
+        var joined=TextAt(p,"",22,145,660,35,10,Ink,true);
+        var hint=TextAt(p,"",22,374,668,88,10,Grey,false);
+        var available=new List<string>();
+        Button add=null;
+        Action refresh=()=>{
+            var storage=Map(latest,"Storage");
+            var backup=Map(storage,"Target");
+            var used=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var letters=new List<string>();
+            foreach(object obj in Rows(storage,"Pool")){
+                var drive=obj as Dictionary<string,object>;
+                if(drive==null)continue;
+                string serial=S(drive,"Serial"), letter=S(drive,"Letter");
+                if(serial.Length!=0)used.Add(serial);
+                if(letter.Length!=0)letters.Add(letter+":");
+            }
+            joined.Text="已加入   "+(letters.Count==0?"无":String.Join("   ",letters.ToArray()));
+            drives.Items.Clear();
+            available.Clear();
+            bool ready=storage.ContainsKey("Choices")&&Map(storage,"Main").Count>0;
+            bool offline=S(storage,"Letter")!=""&&backup.Count==0;
+            if(ready&&!offline)foreach(object obj in Rows(storage,"Choices")){
+                var v=obj as Dictionary<string,object>;
+                if(v==null||S(v,"Format")!="NTFS"||used.Contains(S(v,"Serial")))continue;
+                string l=S(v,"Letter").ToUpperInvariant();
+                long disk,free;
+                if(l.Length!=1||l[0]<'A'||l[0]>'Z'||!Int64.TryParse(S(v,"Disk"),out disk)||disk<0||
+                    !Int64.TryParse(S(v,"Free"),out free)||free<0)continue;
+                if(backup.Count>0&&disk==N(backup,"Disk"))continue;
+                available.Add(l);
+                drives.Items.Add(l+":   "+S(v,"Label")+"   磁盘 "+disk+"   可用 "+Unit(free));
+            }
+            drives.Enabled=available.Count>0;
+            add.Enabled=false;
+            hint.Text=(!ready?"等待硬盘信息，请稍后刷新。":offline?"请先接回原备份盘。":
+                available.Count==0?"暂无可加入的独立 NTFS 硬盘。":"请核对盘符、磁盘编号及容量后再操作。")+"  "+S(storage,"Warning");
+        };
+        Btn(p,"刷新",570,88,103,refresh);
         TextAt(p,"主盘剩余空间不足以同时容纳新文件和 4 GiB 余量时，新文件会优先放到独立的扩展盘。原有文件不会搬迁。必须同时保留主盘上的 TaoVault 和扩展盘的 TaoDrivePool。请勿将备份盘用作扩展盘。",22,193,660,109,11,Grey,false);
-        Btn(p,"加入扩展盘",22,326,160,()=>{
-            if(drives.SelectedIndex<0)return;
-            string l=drives.Text.Substring(0,1);
+        add=Btn(p,"加入扩展盘",22,326,160,()=>{
+            if(drives.SelectedIndex<0||drives.SelectedIndex>=available.Count)return;
+            string l=available[drives.SelectedIndex];
             if(MessageBox.Show("确认加入 "+drives.Text+" ？配置后请保持硬盘连接。","扩展空间",MessageBoxButtons.YesNo)==DialogResult.Yes){Send("expand "+l);MessageBox.Show("请求已发送，结果请看运行记录。");}
         },true);
+        drives.SelectedIndexChanged+=(sender,args)=>{add.Enabled=drives.SelectedIndex>=0;};
+        refresh();
     }
     static double W(ManagementBaseObject row,string field){
         try{return Convert.ToDouble(row[field]);}catch{return 0;}
@@ -171,10 +204,24 @@ partial class Desk {
         };
         timer.Start();p.Disposed+=(o,e)=>timer.Dispose();
     }
+    void LoadTab(TabControl tabs,string name,Action<TabPage> init){
+        var tab=Page(tabs,name);
+        try{init(tab);}
+        catch(Exception ex){
+            tabs.TabPages.Remove(tab);
+            tab.Dispose();
+            string message=name+" 暂不可用 · "+ex.GetBaseException().Message;
+            Log(message);
+            TextAt(Page(tabs,name),message+"  请查看主窗口运行记录，其他功能仍可使用。",22,24,668,150,10,Color.Firebrick,false);
+        }
+    }
     void Advanced(){
         using(var win=new Form{Text="管理与维护 · "+Port(),Size=new Size(774,585),StartPosition=FormStartPosition.CenterParent,Font=Font}){
             var tabs=new TabControl{Dock=DockStyle.Fill};win.Controls.Add(tabs);
-            Metrics(Page(tabs,"性能与硬盘"));DevicesTab(Page(tabs,"主库设备"));SettingsTab(Page(tabs,"计划与限速"));PoolTab(Page(tabs,"扩展盘"));
+            LoadTab(tabs,"性能与硬盘",Metrics);
+            LoadTab(tabs,"主库设备",DevicesTab);
+            LoadTab(tabs,"计划与限速",SettingsTab);
+            LoadTab(tabs,"扩展盘",PoolTab);
             win.ShowDialog(this);
         }
     }

@@ -1,0 +1,197 @@
+package main
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"taodrive/internal/pool"
+	"taodrive/internal/storage"
+	"time"
+)
+
+type auditSection struct {
+	count int
+	lines strings.Builder
+}
+
+func (s *auditSection) add(msg string) {
+	s.count++
+	fmt.Fprintf(&s.lines, "%d. %s\r\n", s.count, msg)
+}
+func (s *auditSection) appendTo(out *strings.Builder, title string) {
+	fmt.Fprintf(out, "\r\n【%s · %d 项】\r\n", title, s.count)
+	if s.count == 0 {
+		out.WriteString("无\r\n")
+	} else {
+		out.WriteString(s.lines.String())
+	}
+}
+
+type integrityReport struct {
+	faults, bin, history  auditSection
+	liveCount, trashCount int
+}
+
+func describeItem(name, id string) string {
+	if name == "" {
+		return id
+	}
+	return fmt.Sprintf("%q · %s", name, id)
+}
+
+// Only a confirmed deletion or a historical-only backup can lower the alert
+// class. A restored file takes precedence over a stale Trash snapshot.
+func (d *Drive) backupFinding(rep *integrityReport, x storage.ObjectIssue) {
+	d.bins.RLock()
+	defer d.bins.RUnlock()
+	active := filepath.Join(d.root, "Archive", x.ID)
+	trash := filepath.Join(d.root, "Trash", x.ID)
+	name := x.Name
+	reason := func() string {
+		return describeItem(name, x.ID) + "\r\n   " + x.Reason
+	}
+	if !missing(active+".data") || !missing(active+".json") {
+		if obj, ok := pairItem(active, x.ID); ok {
+			name = obj.Name
+		}
+		rep.faults.add("在库文件的备份 · " + reason())
+		return
+	}
+	if !missing(trash+".data") || !missing(trash+".json") || !missing(trash+".stamp") {
+		obj, paired := pairItem(trash, x.ID)
+		del, marked := readDeletion(trash, x.ID)
+		if paired && marked {
+			name = obj.Name
+			expiry := time.UnixMilli(del.ExpiresAt).Format("2006-01-02 15:04")
+			rep.bin.add("回收站副本 · " + reason() + "\r\n   回收站到期时间 " + expiry)
+		} else {
+			rep.faults.add("回收站记录或原件也不完整 · " + reason())
+		}
+		return
+	}
+	if st, e := os.Lstat(trash + ".skip"); e == nil && st.Mode().IsRegular() {
+		rep.history.add("已清理的回收站项目 · " + reason())
+	} else if !x.InLatest {
+		rep.history.add("最新快照未引用的备份 · " + reason())
+	} else if x.InTrash {
+		rep.faults.add("快照曾标为回收站，当前找不到原件或到期标记 · " + reason())
+	} else {
+		rep.faults.add("最新快照仍在使用，当前找不到原件 · " + reason())
+	}
+}
+
+func (d *Drive) inspectFiles() {
+	m := &d.stats
+	if !m.busy.CompareAndSwap(false, true) {
+		return
+	}
+	defer m.busy.Store(false)
+	m.audit.Store("正在读取归档目录")
+	var rep integrityReport
+	// Do not hold the directory lock during a full media read. Recheck
+	// paths under the lock before reporting a concurrent move as damage.
+	for _, dir := range []string{"Archive", "Trash"} {
+		label := "归档"
+		if dir == "Trash" {
+			label = "回收站"
+		}
+		root := filepath.Join(d.root, dir)
+		list, e := pool.Entries(root)
+		if e != nil {
+			rep.faults.add(label + "目录不可读 · " + e.Error())
+			continue
+		}
+		for _, f := range list {
+			id, ok := strings.CutSuffix(f.Name(), ".data")
+			if !ok {
+				if key, yes := strings.CutSuffix(f.Name(), ".json"); yes && valid.MatchString(key) {
+					d.bins.RLock()
+					if missing(filepath.Join(root, key+".data")) && !missing(filepath.Join(root, f.Name())) {
+						rep.faults.add(label + "索引缺少原件 · " + key)
+					}
+					d.bins.RUnlock()
+				}
+				continue
+			}
+			if !valid.MatchString(id) {
+				rep.faults.add(label + "非标准原件 · " + fmt.Sprintf("%q", f.Name()))
+				continue
+			}
+			path := filepath.Join(root, id)
+			d.bins.RLock()
+			item, paired := pairItem(path, id)
+			marked := true
+			if dir == "Trash" {
+				_, marked = readDeletion(path, id)
+			}
+			gone := missing(path + ".data")
+			d.bins.RUnlock()
+			if gone {
+				continue
+			}
+			if dir == "Trash" {
+				rep.trashCount++
+			} else {
+				rep.liveCount++
+			}
+			m.audit.Store(fmt.Sprintf("核验%s · 已读 %d 个", label, rep.liveCount+rep.trashCount))
+			problem := ""
+			switch {
+			case !paired:
+				problem = "文件记录缺失、不可读或大小不一致"
+			case !marked:
+				problem = "回收时间记录异常"
+			default:
+				sum := digest(pool.Path(path + ".data"))
+				if sum == "" {
+					problem = "无法完整读取原件"
+				} else if sum != id {
+					problem = "原件 SHA-256 不一致"
+				}
+			}
+			if problem != "" {
+				d.bins.RLock()
+				if !missing(path + ".data") {
+					rep.faults.add(label + " · " + describeItem(item.Name, id) + " · " + problem)
+				}
+				d.bins.RUnlock()
+			}
+		}
+	}
+	if rep.liveCount+rep.trashCount == 0 {
+		rep.faults.add("未发现原件，请检查服务目录和存储盘")
+	}
+	result, err := d.storage.CheckObjects(func(i int) {
+		m.audit.Store(fmt.Sprintf("备份盘核验 · 已查 %d 个", i))
+	}, func(x storage.ObjectIssue) { d.backupFinding(&rep, x) })
+	if err != nil {
+		rep.faults.add("备份盘未完成核验 · " + err.Error())
+	}
+	now := time.Now()
+	msg := fmt.Sprintf("%s · 在库 %d · 回收站 %d · 异常 %d · 提醒 %d", now.Format("01-02 15:04"), rep.liveCount, rep.trashCount, rep.faults.count, rep.bin.count+rep.history.count)
+	var out strings.Builder
+	fmt.Fprintf(&out, "%s\r\n完成时间 %s · 主用户库\r\n", msg, now.Format("2006-01-02 15:04:05"))
+	if err != nil {
+		out.WriteString("备份盘检查未完成。请先排查下方异常，不能据此判断备份完整。\r\n")
+	} else if !result.Enabled {
+		out.WriteString("尚未配置独立备份盘，本次只核验主用户原件。\r\n")
+	} else {
+		fmt.Fprintf(&out, "备份快照 %s · 检查 %d 个对象 · 重读成功 %d 个\r\n", result.Version, result.Checked, result.Recovered)
+		out.WriteString("核对最新快照所需文件及 Objects 目录内的现存对象，不含已整理到 Retired 的资料和独立用户库。\r\n")
+	}
+	rep.faults.appendTo(&out, "需处理的异常")
+	rep.bin.appendTo(&out, "回收站备份提醒")
+	rep.history.appendTo(&out, "历史备份提醒")
+	if rep.faults.count+rep.bin.count+rep.history.count > 0 {
+		out.WriteString("\r\n提醒也代表副本存在风险。若仍需要回收站中的文件，请在到期前保留可读原件并另存一份。\r\n")
+		out.WriteString("读取中断可在硬盘稳定后重查。若长度或 SHA-256 不一致，请保留原件与备份，勿清空回收站或删除 Objects 内的文件。\r\n")
+	}
+	if err := durable(filepath.Join(d.root, "Integrity.txt"), []byte(out.String())); err != nil {
+		msg += " · 报告保存失败"
+		log.Print("核验报告写入失败 ", err)
+	}
+	m.audit.Store(msg)
+	log.Print(msg)
+}

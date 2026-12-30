@@ -1,18 +1,21 @@
-# 桃夭云盘 0.9.1 · 双渠道与一键启动
+# 桃夭云盘 0.9.2 · Windows 服务端修复
 
-区分正式版、预览版和电脑客户端。Windows 服务端提供一键启动脚本，管理员可在管理中心维护用户。
+修复管理与维护页面的集合类型转换异常，区分在库异常、回收站和历史副本提醒。只更新服务端，客户端沿用 0.9.1，附件保留真实版本号。
 
 ## 下载
 
-- `TaoDrive-Windows-0.9.1.zip` 用于Windows NAS 服务端安装。
+- `TaoDrive-Windows-0.9.2.zip` 用于Windows NAS 服务端安装。
+- `TaoDrive-patch-0.9.2.zip` 用于更新已有服务端。
 - `TaoDrive-0.9.1.apk` 用于Android 原包名渠道安装。
 - `TaoDrive-0.9.1-preview.apk` 用于独立预览渠道安装。
 - `TaoClient-0.9.1.exe` 用于普通 Windows 电脑访问云盘。
-- `TaoDrive-source-0.9.1.zip` 用于查看或继续开发本版工程。
+- `TaoDrive-source-0.9.2.zip` 用于查看或继续开发本版工程。
 
 ## 安装与升级
 
 全新安装请解压 Windows 服务端，双击「00-一键启动服务端.cmd」，保留 tools。TaoClient 是普通电脑客户端。
+
+手动升级请等待任务结束再退出服务，先保留两个旧 EXE，再把补丁中的两个 EXE 和启动脚本放回原安装目录。保留 TaoVault、TaoUsers、Updates、tools 和全部配置。
 
 手机安装包须与原渠道和签名一致。签名冲突时保留原应用。仅在一个渠道开启自动上传。
 

@@ -68,7 +68,16 @@ func (m *Manager) Safety(ids []string, fresh bool) map[string]string {
 	versions, objects, err := repoPaths(cfg, all)
 	var s snapshot
 	if e == nil && err == nil {
-		s, err = latest(versions, cfg.Vault)
+		if fresh {
+			// A cleanup decision must use a newly read index, never a cached trash entry.
+			var files []string
+			files, err = names(versions, stampPattern)
+			if err == nil && len(files) > 0 {
+				s, err = unpack(join(versions, files[0]), cfg.Vault)
+			}
+		} else {
+			s, err = latest(versions, cfg.Vault)
+		}
 	}
 	for _, id := range ids {
 		if !fileID.MatchString(id) {
@@ -87,7 +96,7 @@ func (m *Manager) Safety(ids []string, fresh bool) map[string]string {
 			res[id] = "single"
 			continue
 		}
-		if _, ok := s.items[id]; !ok {
+		if _, ok := s.items[id]; !ok || s.base(id) != "Archive/"+id {
 			res[id] = "single"
 			continue
 		}
@@ -111,6 +120,9 @@ func (m *Manager) Rotate(keep int) error {
 	}
 	m.ops.Lock()
 	defer m.ops.Unlock()
+	if m.checkingObjects {
+		return fmt.Errorf("备份盘正在核验，请完成后再整理版本")
+	}
 	m.Lock()
 	c := m.settings
 	busy := m.stats.Running
@@ -208,6 +220,9 @@ func (m *Manager) Protect() error {
 func (m *Manager) UndoRotate() error {
 	m.ops.Lock()
 	defer m.ops.Unlock()
+	if m.checkingObjects {
+		return fmt.Errorf("备份盘正在核验，请完成后再整理版本")
+	}
 	m.Lock()
 	cfg := m.settings
 	busy := m.stats.Running

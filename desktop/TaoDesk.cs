@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -100,14 +100,19 @@ partial class Desk:Form {
             working=S(d,"Checking")=="True"||S(d,"Busy")=="True";
             string status=S(d,"Busy")=="True"?"正在备份或恢复":S(job,"Stage");
             activity.Text="备份  "+(status==""?"待命":status)+"     ·     本次已生成 "+N(d,"Covers")+" 张封面"+(S(d,"Encoder")=="True"?"":"    缺少视频组件");
-            check.Text="完整性核验    "+(S(d,"Audit")==""?"尚未执行":S(d,"Audit"));
+            string result=S(d,"Audit");
+            bool running=S(d,"Checking")=="True";
+            bool alert=!running&&((result.Contains("异常")&&!result.Contains("异常 0"))||result.Contains("报告保存失败"));
+            bool caution=!running&&result.Contains("提醒")&&!result.Contains("提醒 0");
+            check.Text="完整性核验    "+(result==""?"尚未执行":result);
+            check.ForeColor=alert?Color.Firebrick:caution?Color.DarkGoldenrod:Ink;
             syncing=true;weekly.Checked=S(d,"Weekly")=="True";syncing=false;
             string warn=(S(s,"Warning")+" "+S(d,"Alert")).Trim();
             foreach(var drive in new[]{main,dest})if(N(drive,"Size")>0&&N(drive,"Free")<N(drive,"Size")*.05)warn+="  "+S(drive,"Letter")+": 可用空间低于 5%";
             if(S(job,"Stage")=="未完成")warn+="  "+S(job,"Note");
-            if(S(d,"Audit").Contains("异常")&&!S(d,"Audit").Contains("异常 0"))warn+="  请查看核验报告";
-            notice.Text=warn==""?"手机端可在「我的 → 存储与备份」选盘和设置备份计划。":warn;
-            notice.ForeColor=warn==""?Grey:Color.Firebrick;
+            if(alert)warn+="  请查看核验报告";
+            notice.Text=warn!=""?warn:caution?"回收站或历史备份有风险，请打开核验报告查看详情。":"手机端可在「我的 → 存储与备份」选盘和设置备份计划。";
+            notice.ForeColor=warn!=""?Color.Firebrick:caution?Color.DarkGoldenrod:Grey;
             if(warn!=""&&warn!=previousWarning)tray.ShowBalloonTip(6000,"桃夭云盘提醒",warn,ToolTipIcon.Warning);
             previousWarning=warn;
         }catch(Exception e){Log(e.Message);}
@@ -129,7 +134,7 @@ partial class Desk:Form {
     }
     const string runKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     Desk(bool silent){
-        Text="桃夭云盘 0.9.1  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
+        Text="桃夭云盘 0.9.2  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
         StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
         ClientSize=new Size(890,696);FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
         TextAt(this,"桃夭云盘",26,13,210,43,20,Ink,true);state=TextAt(this,"正在启动…",200,19,170,35,10,Green,true);
@@ -146,7 +151,12 @@ partial class Desk:Form {
         check=TextAt(ops,"完整性核验",18,49,612,32,10,Ink,false);
         Btn(ops,"立即备份",655,9,160,()=>Send("backup"),true);
         Btn(ops,"立即核验",655,54,160,()=>Send("audit"));
-        Btn(ops,"核验报告",655,99,160,()=>Open(Path.Combine(home,@"TaoVault\Integrity.txt")));
+        Btn(ops,"核验报告",655,99,160,()=>{
+            string report=Path.Combine(home,@"TaoVault\Integrity.txt");
+            if(S(latest,"Checking")=="True"){MessageBox.Show("本轮核验尚未完成，完成后再打开报告。");return;}
+            if(!File.Exists(report)){MessageBox.Show("还没有核验报告，请先点击「立即核验」。");return;}
+            Open(report);
+        });
         weekly=new CheckBox{Text="每周核验原件和备份",Bounds=new Rectangle(20,89,210,29)};ops.Controls.Add(weekly);
         weekly.CheckedChanged+=(s,e)=>{if(!syncing)Send(weekly.Checked?"weekly-on":"weekly-off");};
         boot=new CheckBox{Text="登录 Windows 后自动启动",Bounds=new Rectangle(247,89,290,29)};ops.Controls.Add(boot);

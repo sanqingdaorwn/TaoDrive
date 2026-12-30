@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 partial class Desk {
     static object[] Rows(Dictionary<string,object> source,string key){
-        var items=source.ContainsKey(key)?source[key] as System.Collections.IList:null;
+        var items=source!=null&&source.ContainsKey(key)?source[key] as System.Collections.IList:null;
         if(items==null)return new object[0];
         var copy=new object[items.Count];items.CopyTo(copy,0);return copy;
     }

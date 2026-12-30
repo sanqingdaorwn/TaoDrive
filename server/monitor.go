@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -12,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"taodrive/internal/pool"
 	"time"
 )
 
@@ -50,63 +48,6 @@ func (c measuredConn) Write(b []byte) (int, error) {
 	n, e := c.Conn.Write(b)
 	c.m.tx.Add(int64(n))
 	return n, e
-}
-func (d *Drive) inspectFiles() {
-	m := &d.stats
-	if !m.busy.CompareAndSwap(false, true) {
-		return
-	}
-	defer m.busy.Store(false)
-	m.audit.Store("正在读取归档目录")
-	bad, n := 0, 0
-	var lines strings.Builder
-	fail := func(msg string) { bad++; fmt.Fprintln(&lines, msg) }
-	for _, dir := range []string{"Archive", "Trash"} {
-		root := filepath.Join(d.root, dir)
-		list, e := pool.Entries(root)
-		if e != nil {
-			fail(e.Error())
-			continue
-		}
-		for _, f := range list {
-			id, ok := strings.CutSuffix(f.Name(), ".data")
-			if !ok {
-				if key, yes := strings.CutSuffix(f.Name(), ".json"); yes && valid.MatchString(key) && missing(filepath.Join(root, key+".data")) && !missing(filepath.Join(root, f.Name())) {
-					fail(dir + " 索引缺少原件 " + key)
-				}
-				continue
-			}
-			if !valid.MatchString(id) {
-				fail(dir + " 非标准原件 " + f.Name())
-				continue
-			}
-			n++
-			m.audit.Store(fmt.Sprintf("校验 %s · 已读取 %d 个 · 异常 %d", dir, n, bad))
-			path := filepath.Join(root, id)
-			_, ok = pairItem(path, id)
-			if dir == "Trash" && ok {
-				_, ok = readDeletion(path, id)
-			}
-			if !ok || digest(pool.Path(path+".data")) != id {
-				// An item may move while the scan is running. Only flag a still-present mismatch.
-				if !missing(path + ".data") {
-					fail(dir + " 校验异常 " + id)
-				}
-			}
-		}
-	}
-	if n == 0 {
-		fail("未发现原件，请检查服务目录")
-	}
-	if e := d.storage.CheckObjects(func(i int) { m.audit.Store(fmt.Sprintf("备份盘校验 · 已读取 %d 个", i)) }, fail); e != nil {
-		fail(e.Error())
-	}
-	msg := fmt.Sprintf("%s · 主库 %d 个 · 异常 %d 项", time.Now().Format("01-02 15:04"), n, bad)
-	if e := durable(filepath.Join(d.root, "Integrity.txt"), []byte(msg+"\r\n"+lines.String())); e != nil {
-		msg += " · 报告保存失败"
-	}
-	m.audit.Store(msg)
-	log.Print(msg)
 }
 func (d *Drive) begin(server *http.Server) {
 	m := &d.stats
