@@ -18,25 +18,40 @@ class Link {
  final SharedPreferences prefs;
  final JSONObject cfg;
  final SSLSocketFactory factory;
- final String pin;
+ // The original vault keeps its cache key. Other libraries on the same
+ // certificate must not share an offline album, task state or safety results.
+ final String pin,certificate,member;
+ static String scope(JSONObject config)throws Exception{
+    String cert=config.getString("pin");
+    if(!cert.matches("[a-f0-9]{64}"))throw new IOException("配对证书无效");
+    String key=config.optString("key",config.optString("pair",""));
+    if(key.matches("[a-f0-9]{64}"))return cert;
+    if(!key.matches("[a-f0-9]{32}[.][a-f0-9]{64}"))throw new IOException("请使用管理中心生成的新配对码");
+    return hex(MessageDigest.getInstance("SHA-256").digest((cert+"."+key.substring(0,32)).getBytes("UTF-8")));
+ }
+ boolean current()throws Exception{
+    JSONObject active=new JSONObject(prefs.getString("config","{}"));
+    return cfg.getString("key").equals(active.optString("key"))&&pin.equals(scope(active));
+ }
  volatile String host;
- volatile boolean posters;
+ volatile boolean posters,offline;
  Link(Context c,String config)throws Exception{
  ctx=c.getApplicationContext();prefs=ctx.getSharedPreferences("vault",0);
  cfg=new JSONObject(config==null?prefs.getString("config","{}"):config);
- pin=cfg.getString("pin");
+ certificate=cfg.getString("pin");pin=scope(cfg);
+ member=pin.equals(certificate)?"":cfg.optString("key",cfg.optString("pair","")).substring(0,32);
  SSLContext ssl=SSLContext.getInstance("TLS");
  ssl.init(null,new TrustManager[]{new X509TrustManager(){
  public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
  public void checkClientTrusted(X509Certificate[] a,String t)throws java.security.cert.CertificateException{throw new java.security.cert.CertificateException();}
- public void checkServerTrusted(X509Certificate[] a,String t)throws java.security.cert.CertificateException{try{a[0].checkValidity();if(!pin.equals(hex(MessageDigest.getInstance("SHA-256").digest(a[0].getEncoded()))))throw new SecurityException();}catch(Exception e){throw new java.security.cert.CertificateException(e);}}
+ public void checkServerTrusted(X509Certificate[] a,String t)throws java.security.cert.CertificateException{try{a[0].checkValidity();if(!certificate.equals(hex(MessageDigest.getInstance("SHA-256").digest(a[0].getEncoded()))))throw new SecurityException();}catch(Exception e){throw new java.security.cert.CertificateException(e);}}
  }},null);factory=ssl.getSocketFactory();host=cfg.optString("last","");
  }
  static String hex(byte[] b){StringBuilder s=new StringBuilder();for(byte x:b)s.append(String.format(Locale.US,"%02x",x&255));return s.toString();}
  static byte[] read(InputStream in)throws IOException{try(InputStream i=in;ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[65536];int n;while((n=i.read(b))!=-1)out.write(b,0,n);return out.toByteArray();}}
  final HostnameVerifier verifier=this::sameCertificate;
  private boolean sameCertificate(String name,SSLSession session){
-    try {return pin.equals(hex(MessageDigest.getInstance("SHA-256").digest(session.getPeerCertificates()[0].getEncoded())));}
+    try {return certificate.equals(hex(MessageDigest.getInstance("SHA-256").digest(session.getPeerCertificates()[0].getEncoded())));}
     catch(Exception e){return false;}
  }
  private android.net.Network network;
@@ -66,7 +81,7 @@ class Link {
         JSONArray addresses=cfg.getJSONArray("hosts");
         for(int i=0;i<addresses.length();i++){
             String addr=addresses.getString(i);
-            if(!addr.matches("[0-9.]+:24483"))continue;
+            if(!addr.matches("[0-9.]+:(24483|245[0-9]{2})"))continue;
             InetAddress ip=InetAddress.getByName(addr.substring(0,addr.indexOf(':')));
             if(!ip.isSiteLocalAddress())continue;
             for(android.net.LinkAddress x:lp.getLinkAddresses())
@@ -77,13 +92,14 @@ class Link {
  }
  String route(){return host.isEmpty()?"正在选择线路":host.startsWith("[")?"IPv6 直连":"局域网 IPv4";}
  HttpsURLConnection connect(String h,String path)throws Exception{
-    if(!h.matches("(\\[[a-fA-F0-9:]+\\]|[0-9.]+):24483"))throw new IOException("地址无效");
+    if(!h.matches("(\\[[a-fA-F0-9:]+\\]|[0-9.]+):(24483|245[0-9]{2})"))throw new IOException("地址无效");
     InetAddress ip=InetAddress.getByName(h.substring(0,h.lastIndexOf(':')));
     if(!(ip instanceof Inet4Address?ip.isSiteLocalAddress():(ip.getAddress()[0]&0xe0)==0x20))throw new IOException("地址不可用");
     HttpsURLConnection u=(HttpsURLConnection)new URL("https://"+h+path).openConnection(Proxy.NO_PROXY);
     u.setSSLSocketFactory(factory);u.setHostnameVerifier(verifier);
-    u.setInstanceFollowRedirects(false);u.setConnectTimeout(2500);u.setReadTimeout(path.startsWith("/thumb?")?15000:180000);
-    u.setRequestProperty("Authorization","Bearer "+cfg.getString(path.equals("/pair")?"pair":"key"));
+    u.setInstanceFollowRedirects(false);u.setConnectTimeout(2500);u.setReadTimeout(path.startsWith("/thumb?")?15000:path.startsWith("/safety")?600000:180000);
+    if(!member.isEmpty()&&path.startsWith("/pair"))u.setRequestProperty("X-Tao-Account",member);
+    u.setRequestProperty("Authorization","Bearer "+cfg.getString(path.startsWith("/pair")?"pair":"key"));
     u.setRequestProperty("Accept-Encoding","identity");return u;
  }
  static void expect(HttpsURLConnection u,int wanted)throws IOException{
@@ -94,22 +110,33 @@ class Link {
     return request(path,body,start,count,null);
  }
  byte[] request(String path,byte[] body,long start,int count,RemoteMedia source)throws Exception{
+    if(offline&&path.startsWith("/thumb?"))throw new IOException("离线缓存");
     JSONArray a=cfg.getJSONArray("hosts");LinkedHashSet<String> all=new LinkedHashSet<>();
     String preferred=localFirst();
     if(!preferred.isEmpty())all.add(preferred);
     if(!host.isEmpty())all.add(host);
+    String domain=Spaces.db(ctx).getString("ddns."+pin,"");
+    if(!domain.isEmpty()&&(host.isEmpty()||!host.equals(preferred))){
+        try{
+            String endpoint=a.getString(0);
+            String port=endpoint.substring(endpoint.lastIndexOf(':'));
+            for(InetAddress ip:InetAddress.getAllByName(domain))if(ip instanceof Inet6Address&&(ip.getAddress()[0]&0xe0)==0x20)
+                all.add("["+ip.getHostAddress()+"]"+port);
+        }catch(Exception ignored){}
+    }
     for(int i=0;i<a.length();i++)all.add(a.getString(i));
     Exception last=null;
     for(String h:all){
         HttpsURLConnection u=null;
         boolean complete=false;
         try{
+            if(path.startsWith("/safety"))Library.check();
             if(source!=null)source.checkOpen();
             u=connect(h,path);
             if(source!=null)source.bind(u);
             if(count>0)u.setRequestProperty("Range","bytes="+start+"-"+(start+count-1));
             if(body!=null){
-                u.setDoOutput(true);u.setRequestMethod((path.equals("/pair")||path.equals("/sources")||path.equals("/trash")||path.equals("/restore")||path.equals("/storage"))?"POST":"PUT");
+                u.setDoOutput(true);u.setRequestMethod((path.startsWith("/pair")||path.startsWith("/safety")||path.equals("/organize")||path.equals("/sources")||path.equals("/trash")||path.equals("/restore")||path.equals("/storage"))?"POST":"PUT");
                 u.setFixedLengthStreamingMode(body.length);
                 try(OutputStream o=u.getOutputStream()){o.write(body);}
             }
@@ -178,7 +205,7 @@ class Link {
         try(OutputStream out=u.getOutputStream()){
             int left=len;
             while(left>0){
-                Library.check();
+                Library.check();Transfers.guard(prefs,scheduled);
                 if((left & ((4<<20)-1))==0)checkTask(mask,scheduled);
                 int n=in.read(buf,0,Math.min(buf.length,left));
                 if(n<0)throw new EOFException("文件已变化，请重试");
@@ -216,8 +243,10 @@ class Link {
 
  String get(String p)throws Exception{return new String(request(p,null,0,0),"UTF-8");}
  void pair()throws Exception{
- JSONObject r=new JSONObject(new String(request("/pair",new byte[0],0,0),"UTF-8"));
+ JSONObject r=new JSONObject(new String(request("/pair?name="+Uri.encode(android.os.Build.MODEL),new byte[0],0,0),"UTF-8"));
  cfg.remove("pair");cfg.put("key",r.getString("key"));cfg.put("last",host);
+ if(!pin.equals(scope(cfg)))throw new IOException("用户身份不匹配");
+ Spaces.store(ctx,cfg);
  if(!prefs.edit().clear().putString("config",cfg.toString()).commit())throw new IOException("保存失败");
  }
  interface Progress{void show(String s);}
@@ -244,7 +273,8 @@ class Link {
  // New media permissions never imply permission to back up more categories.
  void checkTask(int mask, boolean scheduled)throws Exception {
     Library.check();
-    if(mask!=Library.mask(prefs)||!cfg.getString("pin").equals(new JSONObject(prefs.getString("config","{}")).optString("pin")))
+    Transfers.guard(prefs,scheduled);
+    if(mask!=Library.mask(prefs)||!current())
         throw new InterruptedException("备份来源已改变");
     if(scheduled&&(!prefs.getBoolean("auto",false)||prefs.getInt("scheduledScope",Groups.CUSTOM_BIT)!=mask))
         throw new InterruptedException("定期任务已更新");
@@ -260,7 +290,8 @@ class Link {
         if(snap.docs.isEmpty())return "所选范围暂时没有可上传的文件";
         progress.show("核对 NAS 归档…");
         Set<String> stored=ConcurrentHashMap.newKeySet();
-        Catalog library=new Catalog(get("/list?catalog=1"));
+        Catalog library=Offline.browse(this,false);
+        Transfers.sort(snap.docs,prefs);
         JSONArray remote=library.items;
         for(int i=0;i<remote.length();i++)stored.add(remote.getJSONObject(i).getString("ID"));
         final int lanes=localFirst().isEmpty()?1:2;
@@ -283,10 +314,13 @@ class Link {
                         int i=cursor.getAndIncrement();if(i>=snap.docs.size())break;
                         Doc f=snap.docs.get(i);
                         String title=(i+1)+"/"+snap.docs.size()+" · "+f.name;
+                        String uri=f.uri.toString();
+                        if(!Transfers.rule(prefs,uri).isEmpty()){skipped.incrementAndGet();continue;}
                         String id=index.known(f);
                         if(id!=null&&library.skip(id,scheduled)){skipped.incrementAndGet();continue;}
-                        if(id!=null&&stored.contains(id)){library.remember(channel,f,id);existing.incrementAndGet();continue;}
+                        if(id!=null&&stored.contains(id)){library.remember(channel,f,id);Transfers.finished.add(uri);existing.incrementAndGet();continue;}
                         try{
+                            Transfers.current.set(uri);Transfers.uploading.add(uri);
                             progress.show("校验 "+title);
                             id=channel.sha(f);
                             if(library.skip(id,scheduled)){index.remember(f,id);skipped.incrementAndGet();continue;}
@@ -297,8 +331,10 @@ class Link {
                                 else existing.incrementAndGet();
                                 stored.add(id);
                             }
-                            index.remember(f,id);library.remember(channel,f,id);
-                        }catch(FileNotFoundException|SecurityException gone){missed.incrementAndGet();}
+                            index.remember(f,id);library.remember(channel,f,id);Transfers.finished.add(uri);
+                        }catch(Transfers.Deferred later){skipped.incrementAndGet();}
+                        catch(FileNotFoundException|SecurityException gone){missed.incrementAndGet();}
+                        finally{Transfers.uploading.remove(uri);Transfers.current.remove();}
                     }
                     sent.addAndGet(meter.all);
                     return null;
@@ -316,7 +352,7 @@ class Link {
         }
         library.flush(this);
         String rate=sent.get()>0?String.format(Locale.CHINA," · 整体均速 %.1f MB/s",sent.get()*1000d/(System.nanoTime()-started)):"";
-        return (library.supported?"":"升级 NAS 才能保存目录 · ")+"新增 "+added+" 个 · 已有 "+existing+" 个"+(skipped.get()==0?"":" · 跳过已删除 "+skipped+" 个")+(missed.get()==0?"":" · 无法读取 "+missed+" 个")+rate;
+        return (library.supported?"":"升级 NAS 才能保存目录 · ")+"新增 "+added+" 个 · 已有 "+existing+" 个"+(skipped.get()==0?"":" · 跳过 "+skipped+" 个")+(missed.get()==0?"":" · 无法读取 "+missed+" 个")+rate;
     }
  }
  boolean sendFile(Doc f,String id,int mask,boolean scheduled,String title,Progress progress,Meter meter,byte[] window)throws Exception {

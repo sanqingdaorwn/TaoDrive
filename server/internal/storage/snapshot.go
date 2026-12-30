@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"taodrive/internal/pool"
 	"time"
 )
 
@@ -113,7 +114,7 @@ func capture() (snapshot, error) {
 		} else if e != nil {
 			return s, e
 		}
-		entries, e := os.ReadDir(base)
+		entries, e := pool.Entries(base)
 		if e != nil {
 			return s, e
 		}
@@ -188,7 +189,7 @@ func (m *Manager) backup(c config, all []volume) error {
 	var todo []string
 	var total, need int64
 	for id, m := range s.items {
-		st, err := regular(join(vault, s.base(id)+".data"))
+		st, err := regular(pool.Path(join(vault, s.base(id)+".data")))
 		if err != nil {
 			return err
 		}
@@ -216,7 +217,7 @@ func (m *Manager) backup(c config, all []volume) error {
 	m.plan(len(s.items), len(todo), need)
 	var n int64
 	for i, id := range todo {
-		if e = m.copyData(join(vault, s.base(id)+".data"), join(objects, id+".data"), id); e != nil {
+		if e = m.copyData(pool.Path(join(vault, s.base(id)+".data")), join(objects, id+".data"), id); e != nil {
 			return e
 		}
 		m.finishedFile()

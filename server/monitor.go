@@ -12,10 +12,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"taodrive/internal/pool"
 	"time"
 )
 
 type monitor struct {
+	inbound, outbound            limiter
 	rx, tx, count, size, created atomic.Int64
 	busy, weekly                 atomic.Bool
 	audit, alert                 atomic.Value
@@ -39,10 +41,12 @@ func (l measuredListener) Accept() (net.Conn, error) {
 }
 func (c measuredConn) Read(b []byte) (int, error) {
 	n, e := c.Conn.Read(b)
+	c.m.inbound.wait(n)
 	c.m.rx.Add(int64(n))
 	return n, e
 }
 func (c measuredConn) Write(b []byte) (int, error) {
+	c.m.outbound.wait(len(b))
 	n, e := c.Conn.Write(b)
 	c.m.tx.Add(int64(n))
 	return n, e
@@ -59,7 +63,7 @@ func (d *Drive) inspectFiles() {
 	fail := func(msg string) { bad++; fmt.Fprintln(&lines, msg) }
 	for _, dir := range []string{"Archive", "Trash"} {
 		root := filepath.Join(d.root, dir)
-		list, e := os.ReadDir(root)
+		list, e := pool.Entries(root)
 		if e != nil {
 			fail(e.Error())
 			continue
@@ -83,7 +87,7 @@ func (d *Drive) inspectFiles() {
 			if dir == "Trash" && ok {
 				_, ok = readDeletion(path, id)
 			}
-			if !ok || digest(path+".data") != id {
+			if !ok || digest(pool.Path(path+".data")) != id {
 				// An item may move while the scan is running. Only flag a still-present mismatch.
 				if !missing(path + ".data") {
 					fail(dir + " 校验异常 " + id)
@@ -114,16 +118,26 @@ func (d *Drive) begin(server *http.Server) {
 		m.audit.Store(strings.TrimSpace(strings.SplitN(string(b), "\n", 2)[0]))
 	}
 	m.weekly.Store(!missing(weekly))
+	d.applyPolicy()
 	go d.warmup()
+	go d.cleanStreams()
 	go func() {
 		for {
-			if m.weekly.Load() {
+			time.Sleep(time.Hour)
+			if d.due("auditHour") {
+				d.rotate()
+			}
+		}
+	}()
+	go func() {
+		for {
+			if m.weekly.Load() && d.due("auditHour") {
 				st, e := os.Stat(report)
 				if e != nil || time.Since(st.ModTime()) >= 168*time.Hour {
 					d.inspectFiles()
 				}
 			}
-			time.Sleep(time.Hour)
+			time.Sleep(15 * time.Minute)
 		}
 	}()
 	if len(os.Args) < 2 || os.Args[1] != "--desktop" {
@@ -136,7 +150,7 @@ func (d *Drive) begin(server *http.Server) {
 			if i%12 == 0 {
 				disks = d.storage.Dashboard()
 			}
-			if e := enc.Encode(map[string]any{"Rx": m.rx.Load(), "Tx": m.tx.Load(), "Files": m.count.Load(), "Bytes": m.size.Load(), "Covers": m.created.Load(), "Weekly": m.weekly.Load(), "Checking": m.busy.Load(), "Audit": m.audit.Load(), "Alert": m.alert.Load(), "Storage": disks, "Busy": d.storage.Active(), "Encoder": d.encoder() != ""}); e != nil {
+			if e := enc.Encode(map[string]any{"Accounts": d.users.snapshot(), "Port": d.port, "Devices": d.members(), "Rx": m.rx.Load(), "Tx": m.tx.Load(), "Files": m.count.Load(), "Bytes": m.size.Load(), "Covers": m.created.Load(), "Weekly": m.weekly.Load(), "Checking": m.busy.Load(), "Audit": m.audit.Load(), "Alert": m.alert.Load(), "Storage": disks, "Busy": d.storage.Active(), "Encoder": d.encoder() != ""}); e != nil {
 				return
 			}
 			time.Sleep(time.Second)
@@ -145,7 +159,39 @@ func (d *Drive) begin(server *http.Server) {
 	go func() {
 		scanner := bufio.NewScanner(os.Stdin)
 		for scanner.Scan() {
-			switch scanner.Text() {
+			cmd := scanner.Text()
+			if strings.HasPrefix(cmd, "user ") {
+				d.users.command(strings.TrimPrefix(cmd, "user "))
+				continue
+			}
+			if strings.HasPrefix(cmd, "drop ") {
+				log.Print("撤销设备结果 ", d.revoke(strings.TrimSpace(cmd[5:])))
+				continue
+			}
+			if strings.HasPrefix(cmd, "expand ") {
+				log.Print("扩展盘结果 ", d.storage.Expand(strings.TrimSpace(cmd[7:])))
+				continue
+			}
+			switch cmd {
+			case "pair":
+				if err := d.users.invite("owner"); err != nil {
+					log.Print(err)
+				} else {
+					log.Print("配对码已刷新")
+				}
+			case "policy":
+				d.applyPolicy()
+			case "undo":
+				if option("keep") != 0 {
+					log.Print("请先把保留数设为 0")
+				} else {
+					go func() { log.Print("恢复版本结果 ", d.storage.UndoRotate()) }()
+				}
+			case "protect":
+				go func() { log.Print("备份只读保护结果 ", d.storage.Protect()) }()
+			case "rotate":
+				go d.rotate()
+
 			case "backup":
 				if e := d.storage.Manual(); e != nil {
 					log.Print(e)

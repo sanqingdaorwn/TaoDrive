@@ -18,6 +18,9 @@ import org.json.*;
 import static cn.taodrive.Groups.*;
 
 public class Main extends DriveUi {
+    final Safety safety=new Safety(this);
+    final Set<String> liveIds=new HashSet<>();
+    final Extras extras=new Extras(this);
     final AlbumTools tools=new AlbumTools(this);
     final Handler ui=new Handler(Looper.getMainLooper());
     final ExecutorService scanner=Executors.newSingleThreadExecutor(), tasks=Executors.newSingleThreadExecutor(),
@@ -136,7 +139,7 @@ public class Main extends DriveUi {
         render(page==1);
     }
     protected void onResume(){
-        super.onResume();visible=true;
+        super.onResume();visible=true;watchTransfer();safety.watch();
         if(fromPlayer){
             fromPlayer=false;
             if(page==1&&cloudTab&&online&&!cloud.isEmpty()){
@@ -152,7 +155,7 @@ public class Main extends DriveUi {
         }
     }
     protected void onPause(){
-        visible=false;ui.removeCallbacks(rescan);super.onPause();
+        visible=false;ui.removeCallbacks(safety.poll);ui.removeCallbacks(rescan);super.onPause();
     }
     protected void onDestroy(){
         if(observing)getContentResolver().unregisterContentObserver(observer);
@@ -176,6 +179,7 @@ public class Main extends DriveUi {
         scanTask=scanner.submit(()->{
             try {
                 Library next=Library.scan(this,prefs,-1);
+                safety.index(link,next);
                 ui.post(()->{if(ticket==epoch&&live()&&!registering){lib=next;if(page!=1||!cloudTab)render(true);}});
             }catch(InterruptedException ignored){}
         });
@@ -188,30 +192,45 @@ public class Main extends DriveUi {
         network.execute(()->{
             List<Cloud> next=new ArrayList<>();
             try {
-                Catalog catalog=new Catalog(nas.get("/list?catalog=1"));
+                if(cloud.isEmpty()){
+                    try{
+                        Catalog local=Offline.browse(nas,true);
+                        if(local!=null){
+                            ArrayList<Cloud> cached=new ArrayList<>();
+                            for(int i=0;i<local.items.length();i++)cached.add(new Cloud(local.items.getJSONObject(i)));
+                            ui.post(()->{if(live()&&ticket==requestGeneration&&cloud.isEmpty()){
+                                nas.offline=true;cloud=cached;setIds();if(page==1&&cloudTab)render(true);
+                            }});
+                        }
+                    }catch(Exception ignored){}
+                }
+                Catalog catalog=Offline.browse(nas,false);
                 JSONArray list=catalog.items;
                 for(int i=0;i<list.length();i++)next.add(new Cloud(list.getJSONObject(i)));
                 List<Cloud> bin=new ArrayList<>();
                 for(int i=0;i<catalog.trash.length();i++)bin.add(new Cloud(catalog.trash.getJSONObject(i)));
                 ui.post(()->{
                     if(!live()||ticket!=requestGeneration)return;
-                    nas.posters=catalog.posters;supportsCatalog=catalog.supported;pendingCatalog=catalog.pending;
+                    nas.offline=false;nas.posters=catalog.posters;supportsCatalog=catalog.supported;pendingCatalog=catalog.pending;
                     supportsTrash=catalog.hasTrash;trash=bin;
                     if(!supportsTrash)endPicking();
                     ui.removeCallbacks(checkCatalog);
                     if(pendingCatalog>0&&cloudTab&&page==1)ui.postDelayed(checkCatalog,7500);
-                    checking=false;online=true;cloud=next;networkError="";lastCloud=SystemClock.elapsedRealtime();
-                    if(page!=0&&!registering)render(true);else paintBadge();
+                    checking=false;online=true;cloud=next;setIds();networkError="";lastCloud=SystemClock.elapsedRealtime();
+                    if(!registering)render(true);else paintBadge();
                 });
+                Spaces.refresh(nas);
             }catch(Exception e){
                 ui.post(()->{
                     if(!live()||ticket!=requestGeneration)return;
-                    checking=false;online=false;endPicking();cloud=trash=Collections.emptyList();networkError=reason(e);
-                    if(page!=0&&!registering)render(true);else paintBadge();
+                    checking=false;online=false;nas.offline=true;endPicking();trash=Collections.emptyList();networkError=reason(e);
+                    if(networkError.contains("401")){cloud=Collections.emptyList();setIds();}
+                    if(!registering)render(true);else paintBadge();
                 });
             }
         });
     }
+    void setIds(){liveIds.clear();for(Cloud f:cloud)liveIds.add(f.id);}
     long lastCloud;
     void paintBadge(){
         if(badge==null)return;
@@ -273,7 +292,7 @@ public class Main extends DriveUi {
             TextView txt=txt(tab,labels[i],12,ink);txt.setGravity(Gravity.CENTER);
             if(on)txt.setTypeface(Typeface.DEFAULT_BOLD);
             tab.setSelected(on);
-            tab.setOnClickListener(v->{if(target==1){cloudTab=false;filter=-1;album=geoFilter="";}go(target);});
+            tab.setOnClickListener(v->{if(target==1){extras.filter=0;cloudTab=false;filter=-1;album=geoFilter="";}go(target);});
         }
     }
     void intro(){
@@ -313,7 +332,8 @@ public class Main extends DriveUi {
         requestPermissions(Library.requests(Build.VERSION.SDK_INT,visual,audio),8);
     }
     void scanQR(){
-        if(busy)return;
+        if(SafetyService.busy()){toast("请先暂停副本检查，再切换用户");return;}
+        if(busy||Transfers.running)return;
         if(!Library.granted(this,"android.permission.CAMERA"))requestPermissions(new String[]{"android.permission.CAMERA"},7);
         else startActivityForResult(new Intent(this,Scan.class),1);
     }
@@ -356,7 +376,7 @@ public class Main extends DriveUi {
         });
     }
     void dashboard(){
-        storage(body);
+        storage(body);gap(body,9);safety.panel(body);
         gap(body,10);info(card(body),NAS,"NAS 存储与备份",storageDetail,v->openStorage());
         LinearLayout top=heading(body,"本机媒体");
         action(top,"重新扫描",v->{scanLocal();refreshCloud(true);toast("正在扫描本机媒体");});
@@ -388,12 +408,12 @@ public class Main extends DriveUi {
             }else{
                 Switch s=toggle(r,chosen,LABELS[g],(v,on)->{
                     int mask=Library.mask(prefs);
-                    if(busy){v.setChecked(selected(mask,group));return;}
+                    if(busy||Transfers.running){v.setChecked(selected(mask,group));return;}
                     if(on==selected(mask,group))return;
                     setMask(on?mask|(1<<group):mask&~(1<<group));
                     if(!allowed)render(true);
                 });
-                s.setEnabled(!busy);
+                s.setEnabled(!busy&&!Transfers.running);
                 r.setOnClickListener(v->{if(s.isEnabled())s.toggle();});
             }
         }
@@ -403,7 +423,7 @@ public class Main extends DriveUi {
         LinearLayout tray=col(root);tray.setBackgroundColor(WHITE);pad(tray,16,8);
         LinearLayout bar=row(tray);LinearLayout text=col(bar);weight(text);
         summary=bold(text,"",14,INK);gap(text,3);summarySize=txt(text,"",12,MUTED);updateSummary();
-        TextView b=button(bar,busy?"查看进度":"立即同步",v->{if(busy)go(2);else sync();});
+        TextView b=button(bar,busy||Transfers.running?"查看进度":"立即同步",v->{if(busy||Transfers.running)go(2);else sync();});
         b.setMinWidth(dp(126));b.setMinHeight(dp(45));
     }
     void updateSummary(){
@@ -487,21 +507,36 @@ public class Main extends DriveUi {
     }
     void sync(){
         int mask=Library.mask(prefs);
-        if(busy||!ready(mask,true))return;
+        if(busy||Transfers.running||!ready(mask,true))return;
         new AlertDialog.Builder(this).setTitle("同步到已配对的 NAS？")
             .setMessage(Groups.title(mask)+"\n\n共 "+count(lib.sum(mask,false))+" 个文件，约 "+size(lib.sum(mask,true))
-                +"。相同内容只存一份，保留手机原件。手动同步可能使用移动流量，请保持应用在前台。")
+                +"。相同内容只存一份，保留手机原件。可能使用流量。上传时可在系统通知查看进度。")
             .setPositiveButton("开始同步",(d,i)->{
                 page=2;
-                perform("准备同步…",()->link.sync(mask,false,this::message),true);
+                Transfers.begin(this);
             }).setNegativeButton("取消",null).show();
     }
+    final Runnable transferWatch=new Runnable(){
+        boolean last;
+        public void run(){
+            if(!live()||!visible)return;
+            if(last!=Transfers.running){
+                last=Transfers.running;
+                if(!last){lastCloud=0;refreshCloud(true);scanLocal();}
+                if(page==2||page==0||page==1)render(true);
+            }
+            if(last&&page==2&&report!=null)report.setText(Transfers.line);
+            if(last||prefs.getString("manual","").equals("running"))ui.postDelayed(this,900);
+        }
+    };
+    void watchTransfer(){ui.removeCallbacks(transferWatch);ui.postDelayed(transferWatch,450);}
     void transfers(){
         LinearLayout c=card(body);pad(c,18,18);
-        bold(c,busy?"正在传输":"备份记录",18,INK);gap(c,10);
+        bold(c,busy||Transfers.running?"正在传输":"备份记录",18,INK);gap(c,10);
         long time=prefs.getLong("reportTime",0);
-        report=txt(c,busy?status:prefs.getString("report","还没有备份记录"),15,GREEN);
-        if(!busy&&time!=0){gap(c,6);txt(c,date(time),12,MUTED);}
+        report=txt(c,Transfers.running?Transfers.line:busy?status:prefs.getString("report","还没有备份记录"),15,GREEN);
+        Transfers.controls(this,c);
+        if(!Transfers.running&&!busy&&time!=0){gap(c,6);txt(c,date(time),12,MUTED);}
         gap(body,12);
         LinearLayout info=card(body);
         String scopes=Groups.title(Library.mask(prefs));
@@ -509,8 +544,8 @@ public class Main extends DriveUi {
         info(info,SYNC,"定期备份",prefs.getBoolean("auto",false)?"已开启 · 仅非计费网络":"未开启",v->go(0));
         line(info);info(info,NAS,"NAS 文件",online?cloud.size()+" 个归档":checking?"正在连接":networkError,v->remote());
         gap(body,18);
-        if(!busy)button(body,"立即同步",v->sync());
-        else txt(body,"请保持应用在前台。中断后再次同步可续传已接收的分块。",13,MUTED);
+        if(!Transfers.running&&!busy)button(body,"立即同步",v->sync());
+        else txt(body,"上传由后台任务执行，中断后可续传已接收的分块。",13,MUTED);
         action(body,"刷新连接",v->refreshCloud(true));
     }
     String accessText(int k){
@@ -521,6 +556,7 @@ public class Main extends DriveUi {
     void updateStorage(){
         final Link current=link;
         if(current==null||registering)return;
+        if(!current.member.isEmpty()){storageDetail="个人库未启用第二盘备份，不能释放手机原件";return;}
         storageReader.execute(()->{
             String detail;
             try{detail=Storage.summary(new JSONObject(current.get("/storage")));}
@@ -536,14 +572,15 @@ public class Main extends DriveUi {
             });
         });
     }
-    void openStorage(){startActivity(new Intent(this,Storage.class));}
+    void openStorage(){if(link!=null&&!link.member.isEmpty()){toast("仅主用户可以设置存储与备份");return;}startActivity(new Intent(this,Storage.class));}
     void settings(){
+        extras.settings(body);
         LinearLayout c=card(body);
         info(c,NAS,online?"P2P 直连":"连接状态",online?link.route()+" · "+link.host:checking?"连接中":networkError,v->refreshCloud(true));line(c);
         info(c,NAS,"存储与备份",storageDetail,v->openStorage());line(c);
         info(c,LIB,"NAS 文件","在线播放、另存到手机",v->remote());line(c);
         info(c,QR,"更换配对设备","新配对会重置备份设置",v->{
-            if(busy){toast("请等待当前传输完成");return;}
+            if(busy||Transfers.running){toast("请等待当前传输完成");return;}
             new AlertDialog.Builder(this).setTitle("重新扫码配对？").setMessage("成功后会重置本机备份范围与定期任务。")
                 .setPositiveButton("扫码",(d,i)->scanQR()).setNegativeButton("取消",null).show();
         });
@@ -563,12 +600,13 @@ public class Main extends DriveUi {
             });line(m);
         }
         info(m,KEY,"系统权限设置","管理媒体授权和相机权限",v->systemSettings());
-        gap(body,15);txt(body,"桃夭云盘 0.8  ·  仅直连，无中继",13,MUTED);
+        gap(body,15);txt(body,"桃夭云盘 0.9  ·  仅直连，无中继",13,MUTED);
         gap(body,8);report=txt(body,status,13,GREEN);
     }
     void remote(){tools.query="";tools.stars=false;cloudTab=true;filter=-1;album=geoFilter="";go(1);}
     protected void onActivityResult(int n,int result,Intent data){
         super.onActivityResult(n,result,data);
+        if(extras.result(n,result,data))return;
         if(n==PLAY){
             fromPlayer=true;
             if(data!=null&&result==RESULT_OK&&data.hasExtra("played")){
@@ -581,7 +619,7 @@ public class Main extends DriveUi {
             return;
         }
         if(n==62){if(result==RESULT_OK&&data!=null)tools.receive(data.getData());else tools.download=null;return;}
-        if(n==4){if(result==RESULT_OK){toast("已移到系统回收站，NAS 归档保留");scanLocal();}return;}
+        if(n==4){if(result==RESULT_OK){toast("已移到系统回收站，NAS 归档保留");safety.reset();scanLocal();}return;}
         if(result!=RESULT_OK||data==null)return;
         if(n==1){
             perform("正在核对 NAS 证书…",()->{
@@ -589,7 +627,7 @@ public class Main extends DriveUi {
                 synchronized(Link.lock){next.pair();}
                 ui.post(()->{
                     if(!live())return;
-                    schedule(false);lib=null;online=false;oldNas=false;checking=false;requestGeneration++;epoch++;
+                    schedule(false);safety.reset();extras.reset();liveIds.clear();Transfers.queue=Collections.emptyList();lib=null;online=false;oldNas=false;checking=false;requestGeneration++;epoch++;
                     storageDetail="查看主盘、备份盘和任务进度";cloud=trash=Collections.emptyList();inTrash=supportsTrash=false;endPicking();status="";page=0;album="";filter=-1;cloudTab=false;open();
                 });
                 return "";
@@ -830,7 +868,7 @@ public class Main extends DriveUi {
             b.setGravity(Gravity.CENTER);b.setMinHeight(dp(39));weight(b);
             b.setBackground(touch(active?WHITE:0,11));
             b.setOnClickListener(v->{
-                endPicking();cloudTab=target!=0;inTrash=target==2;filter=-1;album=geoFilter="";
+                endPicking();extras.filter=0;cloudTab=target!=0;inTrash=target==2;filter=-1;album=geoFilter="";
                 render(false);if(cloudTab)refreshCloud(true);else scanLocal();
             });
         }
@@ -846,12 +884,13 @@ public class Main extends DriveUi {
         SortedSet<String> names=new TreeSet<>();
         long bytes=0;
         if(cloudTab){
+            if(!online&&!cloud.isEmpty())txt(head,"离线缓存 · 上次同步的文件信息和缩略图",12,RED);
             int order=prefs.getInt("cloudOrder",0);
             Map<String,Integer> dirs=new TreeMap<>();
             Map<String,Integer> places=new TreeMap<>();
             Set<String> saved=tools.stars?tools.favorites().getAll().keySet():Collections.emptySet();
             for(Cloud f:(inTrash?trash:cloud))if(filter<0||f.kind==filter){
-                if(!inTrash&&!tools.matches(f,saved))continue;
+                if(!inTrash&&(!tools.matches(f,saved)||!extras.matches(f)))continue;
                 for(String path:f.folders)dirs.put(path,dirs.getOrDefault(path,0)+1);
                 places.put(f.location(),places.getOrDefault(f.location(),0)+1);
                 if(!album.isEmpty()&&!f.folders.contains(album))continue;
@@ -937,6 +976,7 @@ public class Main extends DriveUi {
                   (d,i)->{album=i==0?"":choices.get(i);render(false);}).show();
             });shortText(chooseAlbum).setMaxWidth(dp(170));
         }
+        if(cloudTab&&!inTrash&&extras.filter>0)action(head,"智能相册 · "+extras.filters[extras.filter]+"    × 退出",v->{extras.filter=0;endPicking();render(false);});
         if(!cloudTab && (Library.access(this,PHOTO)==1||Library.access(this,VIDEO)==1))
             action(head,"仅显示已授权内容 · 重新选择",v->ask(true,false));
         if(selected.isEmpty()){
@@ -976,6 +1016,7 @@ public class Main extends DriveUi {
             if(obj instanceof Cloud){
                 Cloud f=(Cloud)obj;
                 if(selecting)togglePicked(selected,f);
+                else if(!online)extras.cached(f);
                 else if(inTrash)confirmChanges(Collections.singletonList(f),true);
                 else if(f.kind==PHOTO)openPhotos(selected,f);
                 else if(f.kind==VIDEO)play(f);
@@ -991,17 +1032,18 @@ public class Main extends DriveUi {
             return true;
         });
         if(selecting){
-            LinearLayout bar=row(root);pad(bar,16,5);bar.setBackgroundColor(WHITE);
+            LinearLayout bar=row(root);pad(bar,7,5);bar.setBackgroundColor(WHITE);
             pickDetails=action(bar,"更多",v->{
                 List<Cloud> files=pickedFiles(selected);
                 if(files.size()==1)options(files.get(0));
             });
             if(!inTrash){
+                action(bar,"整理",v->extras.organize(pickedFiles(selected)));
                 action(bar,"收藏",v->tools.mark(pickedFiles(selected)));
                 action(bar,"下载",v->tools.choose(pickedFiles(selected)));
             }
             weight(txt(bar,"",12,MUTED));
-            pickAction=action(bar,inTrash?"恢复到 NAS 归档":"移入回收站",v->confirmChanges(pickedFiles(selected),inTrash));
+            pickAction=action(bar,inTrash?"恢复到 NAS 归档":"回收站",v->confirmChanges(pickedFiles(selected),inTrash));
             pickAction.setTextColor(inTrash?GREEN:RED);
             pickAction.setBackground(touch(inTrash?MINT:0xffffece9,12));pad(pickAction,8,5);
             updatePicked(selected);
@@ -1026,7 +1068,7 @@ public class Main extends DriveUi {
         public Object getItem(int i){return items.get(i);}
         public long getItemId(int i){return i;}
         class Holder {
-            TextView title,info,when,tick,video,watched;
+            TextView title,info,when,tick,video,watched,security;
             FrameLayout slot;
             ImageView img;
             View symbol;
@@ -1069,10 +1111,10 @@ public class Main extends DriveUi {
                 h.img=new ImageView(Main.this);h.img.setScaleType(ImageView.ScaleType.CENTER_CROP);
                 h.slot.addView(h.img,new FrameLayout.LayoutParams(MATCH,MATCH));
                 h.slot.setClipToOutline(true);
-                h.video=bold(null,"▶",grid?11:10,WHITE);h.video.setBackground(bg(0xb01b2626,6));pad(h.video,5,3);
+                h.video=bold(null,"▶",grid?11:10,Color.WHITE);h.video.setBackground(bg(0xb01b2626,6));pad(h.video,5,3);
                 FrameLayout.LayoutParams badge=new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.TOP|Gravity.START);
                 badge.setMargins(dp(3),dp(3),0,0);h.slot.addView(h.video,badge);
-                h.tick=bold(null,"",15,WHITE);h.tick.setGravity(Gravity.CENTER);
+                h.tick=bold(null,"",15,Color.WHITE);h.tick.setGravity(Gravity.CENTER);
                 FrameLayout.LayoutParams corner=new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.TOP|Gravity.END);
                 corner.setMargins(dp(3),dp(3),dp(3),dp(3));h.slot.addView(h.tick,corner);
                 if(grid){
@@ -1080,7 +1122,10 @@ public class Main extends DriveUi {
                     h.title.setBackgroundColor(0xbfffffff);pad(h.title,4,5);
                     h.slot.addView(h.title,new FrameLayout.LayoutParams(MATCH,WRAP,Gravity.BOTTOM));
                 }
-                h.watched=bold(null,grid?"刚看过":"看过",10,WHITE);pad(h.watched,5,3);h.watched.setBackground(bg(GREEN,6));
+                h.security=bold(null,"",grid?10:11,Color.WHITE);pad(h.security,4,2);
+                FrameLayout.LayoutParams sec=new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.BOTTOM|Gravity.START);
+                sec.setMargins(dp(2),0,0,dp(grid&&keepLabel?26:3));h.slot.addView(h.security,sec);
+                h.watched=bold(null,grid?"刚看过":"看过",10,Color.WHITE);pad(h.watched,5,3);h.watched.setBackground(bg(GREEN,6));
                 FrameLayout.LayoutParams mark=new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.BOTTOM|Gravity.END);
                 mark.setMargins(0,0,dp(3),dp(3));h.slot.addView(h.watched,mark);
             }else h=(Holder)old.getTag();
@@ -1092,6 +1137,7 @@ public class Main extends DriveUi {
             long time=f==null?(doc.captured>0?doc.captured:doc.modified):f.time;
             boolean checked=f!=null&&selecting&&picked.contains(f.id);
             h.slot.setContentDescription(name+(selecting?(checked?"，已选":"，未选"):""));
+            safety.badge(h.security,f,doc,grid);
             h.tick.setVisibility(selecting?View.VISIBLE:View.GONE);
             if(selecting){h.tick.setText(checked?"✓":"○");h.tick.setBackground(bg(checked?GREEN:0x9b23312d,14));}
             boolean starred=f!=null&&!inTrash&&tools.favorites().contains(f.id);
@@ -1167,7 +1213,7 @@ public class Main extends DriveUi {
         List<Library.Doc> matches=new ArrayList<>();
         if(lib!=null)for(Library.Doc d:lib.docs)
             if(d.name.equals(f.name)&&d.size==f.size&&(d.type()==FOLDER||Build.VERSION.SDK_INT>=30))matches.add(d);
-        boolean canClean=matches.size()==1;
+        boolean canClean=matches.size()==1&&matches.get(0).type()!=FOLDER&&Build.VERSION.SDK_INT>=30;
         String[] actions=canClean?new String[]{"在线查看","另存到手机","文件信息","校验并清理本地"}:
             new String[]{"在线查看","另存到手机","文件信息"};
         final int moveIndex=actions.length;
@@ -1189,22 +1235,10 @@ public class Main extends DriveUi {
         }).show();
     }
     void clean(Cloud f,Library.Doc doc){
-        boolean folder=doc.type()==FOLDER;
-        String effect=folder?"将永久删除自定义目录中的这一个文件。":"将请求系统把这一个文件移到回收站。";
-        new AlertDialog.Builder(this).setTitle("清理本地原件？")
-            .setMessage(doc.album+" / "+doc.name+"\n\n校验通过后，"+effect+"NAS 归档保留。如仍在使用 Syncthing 双向同步，删除会传播，请先停止旧同步并另留备份。")
-            .setNegativeButton("保留",null).setPositiveButton(folder?"核验并永久删除":"核验后继续",(d,i)->
-            perform("正在复核手机与 NAS 内容…",()->{
-                if(folder){link.releaseFolder(doc,f.id);ui.post(this::scanLocal);return "已清理自定义目录中的文件";}
-                if(Build.VERSION.SDK_INT>=30){
-                    link.verify(doc,f.id);
-                    PendingIntent consent=MediaStore.createTrashRequest(getContentResolver(),Collections.singletonList(doc.uri),true);
-                    ui.post(()->{if(live()&&visible)try{startIntentSenderForResult(consent.getIntentSender(),4,null,0,0,0);}
-                        catch(Exception e){toast("系统未允许移入回收站");}});
-                    return "";
-                }
-                return "请在系统相册中管理原件";
-            },false)).show();
+        if(!f.id.equals(safety.local.get(doc.uri.toString()))||!"safe".equals(safety.state.get(f.id))){
+            toast("请先在首页检查副本，双盘通过后再释放");return;
+        }
+        safety.recheck(Collections.singletonList(doc));
     }
     void openPhotos(List<Object> selected,Cloud first){
         new PhotoView(this,selected,first);

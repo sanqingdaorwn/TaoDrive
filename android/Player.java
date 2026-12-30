@@ -1,6 +1,7 @@
 package cn.taodrive;
 
 import android.app.Activity;
+import java.io.IOException;
 import android.content.*;
 import android.graphics.*;
 import android.media.*;
@@ -45,6 +46,85 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
     int index,duration,position,videoW,videoH;
     boolean video,active,surfaceReady,ready,dragging,playing,completed,paused,error;
     volatile int generation;
+    LinearLayout topBar,bottomBar;
+    boolean immersive;
+    int height;
+    float speed=1f;
+    TextView speedKey,qualityKey;
+    final Runnable hideTip=()->{if(ready&&!error&&playing)message(video?"":"正在播放音频");};
+    void full(boolean on){
+        immersive=on;
+        topBar.setVisibility(on?View.GONE:View.VISIBLE);
+        bottomBar.setVisibility(on?View.GONE:View.VISIBLE);
+        getWindow().getDecorView().setSystemUiVisibility(on?View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY:0);
+        area.post(this::fit);
+    }
+    public void onBackPressed(){if(immersive)full(false);else super.onBackPressed();}
+    void speedMenu(){
+        final float[] choices={.5f,.75f,1f,1.25f,1.5f,2f};
+        new android.app.AlertDialog.Builder(this).setTitle("播放速度").setItems(new String[]{"0.5×","0.75×","1×","1.25×","1.5×","2×"},(d,i)->{
+            speed=choices[i];speedKey.setText(speed+"×");int ticket=generation;
+            if(ready)media.post(()->{
+                if(ticket!=generation||player==null)return;
+                try{boolean resume=player.isPlaying();player.setPlaybackParams(player.getPlaybackParams().setSpeed(speed));if(!resume)player.pause();}
+                catch(Exception e){post(ticket,()->{speed=1;speedKey.setText("1×");toast("此解码器不支持倍速");});}
+            });
+        }).show();
+    }
+    void qualityMenu(){
+        new android.app.AlertDialog.Builder(this).setTitle("画质 · 首次转码需等待 NAS 处理")
+            .setItems(new String[]{"原画","1080P","720P","480P"},(d,i)->{
+                height=new int[]{0,1080,720,480}[i];qualityKey.setText(height==0?"原画":height+"P");load();
+            }).show();
+    }
+    void jump(int offset){
+        if(!ready)return;
+        int at=Math.min(Math.max(0,position+offset),Math.max(0,duration-100)),ticket=generation;
+        position=at;seek.setProgress(at);completed=false;
+        media.post(()->{if(ticket==generation&&player!=null)try{player.seekTo(at,MediaPlayer.SEEK_CLOSEST);}catch(Exception ignored){}});
+        flash(offset>0?"快进 10 秒":"后退 10 秒");
+    }
+    void flash(String text){message(text);ui.removeCallbacks(hideTip);ui.postDelayed(hideTip,850);}
+    void gestures(){
+        android.media.AudioManager am=getSystemService(android.media.AudioManager.class);
+        GestureDetector taps=new GestureDetector(this,new GestureDetector.SimpleOnGestureListener(){
+            public boolean onDown(MotionEvent e){return true;}
+            public boolean onSingleTapConfirmed(MotionEvent e){if(immersive)full(false);else togglePlay();return true;}
+            public boolean onDoubleTap(MotionEvent e){jump(e.getX()<area.getWidth()/2f?-10000:10000);return true;}
+        });
+        area.setOnTouchListener(new View.OnTouchListener(){
+            float x,y,light;int volume,max;boolean vertical,multi;
+            public boolean onTouch(View v,MotionEvent ev){
+                taps.onTouchEvent(ev);
+                float dx=ev.getX()-x,dy=ev.getY()-y;
+                switch(ev.getActionMasked()){
+                    case MotionEvent.ACTION_DOWN:
+                        x=ev.getX();y=ev.getY();vertical=multi=false;light=getWindow().getAttributes().screenBrightness;
+                        if(light<0)light=android.provider.Settings.System.getInt(getContentResolver(),"screen_brightness",128)/255f;
+                        volume=am.getStreamVolume(3);max=am.getStreamMaxVolume(3);break;
+                    case MotionEvent.ACTION_POINTER_DOWN:multi=true;break;
+                    case MotionEvent.ACTION_MOVE:
+                        if(multi)break;
+                        if(Math.abs(dy)>dp(22)&&Math.abs(dy)>1.4f*Math.abs(dx))vertical=true;
+                        if(vertical){
+                            float amount=-dy/Math.max(1,v.getHeight())*1.25f;
+                            if(x<v.getWidth()/2f){
+                                WindowManager.LayoutParams lp=getWindow().getAttributes();
+                                lp.screenBrightness=Math.max(.03f,Math.min(1f,light+amount));getWindow().setAttributes(lp);
+                                flash("亮度 "+Math.round(lp.screenBrightness*100)+"%");
+                            }else{
+                                int level=Math.min(max,Math.max(0,Math.round(volume+amount*max)));
+                                try{am.setStreamVolume(3,level,0);flash("音量 "+level+" / "+max);}catch(SecurityException ignored){}
+                            }
+                        }
+                        break;
+                    case MotionEvent.ACTION_UP:
+                        if(!multi&&!vertical&&Math.abs(dx)>Math.max(dp(48),v.getWidth()*.12f)&&Math.abs(dx)>1.4f*Math.abs(dy))step(dx<0?1:-1);
+                }
+                return true;
+            }
+        });
+    }
     volatile RemoteMedia source;
     MediaPlayer player; // touched only on the media thread
     Link link;
@@ -81,7 +161,7 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
         LinearLayout top=row(page);pad(top,10,3);
         control(top,"返回",v->finish());
         LinearLayout center=col(top);weight(center);pad(center,6,3);
-        title=shortText(bold(center,"",14,WHITE));title.setGravity(Gravity.CENTER);
+        title=shortText(bold(center,"",14,Color.WHITE));title.setGravity(Gravity.CENTER);
         gap(center,3);counter=txt(center,"",12,0xffaeccc4);counter.setGravity(Gravity.CENTER);
         control(top,"更多",v->{result(true);finish();});
         area=new FrameLayout(this);area.setBackgroundColor(Color.BLACK);
@@ -90,34 +170,26 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
         area.addView(screen,new FrameLayout.LayoutParams(MATCH,MATCH,Gravity.CENTER));
         poster=new ImageView(this);poster.setScaleType(ImageView.ScaleType.FIT_CENTER);poster.setAlpha(.47f);
         area.addView(poster,new FrameLayout.LayoutParams(MATCH,MATCH,Gravity.CENTER));
-        status=txt(null,"正在缓冲…",14,WHITE);status.setGravity(Gravity.CENTER);pad(status,14,10);
+        status=txt(null,"正在缓冲…",14,Color.WHITE);status.setGravity(Gravity.CENTER);pad(status,14,10);
         status.setBackground(bg(0xaa172421,12));
         area.addView(status,new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.CENTER));
         area.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->fit());
-        area.setOnTouchListener(new View.OnTouchListener(){
-            float x,y;boolean multi;
-            public boolean onTouch(View v,MotionEvent ev){
-                switch(ev.getActionMasked()){
-                    case MotionEvent.ACTION_DOWN:x=ev.getX();y=ev.getY();multi=false;break;
-                    case MotionEvent.ACTION_POINTER_DOWN:multi=true;break;
-                    case MotionEvent.ACTION_UP:
-                        if(multi)break;
-                        float dx=ev.getX()-x,dy=ev.getY()-y;
-                        if(Math.abs(dx)>Math.max(dp(48),v.getWidth()*.12f)&&Math.abs(dx)>1.4f*Math.abs(dy))step(dx<0?1:-1);
-                        else if(Math.hypot(dx,dy)<dp(12))togglePlay();
-                        break;
-                }
-                return true;
-            }
-        });
+        gestures();
         LinearLayout controls=col(page);pad(controls,14,6);
+        topBar=top;bottomBar=controls;
+        LinearLayout extra=row(controls);
+        speedKey=control(extra,"1×",v->speedMenu());weight(speedKey);
+        if(video){
+            qualityKey=control(extra,"原画",v->qualityMenu());weight(qualityKey);
+            TextView btn=control(extra,"全屏",v->full(true));weight(btn);
+        }
         tip=txt(controls,"",12,0xffafc4bf);tip.setGravity(Gravity.CENTER);
         LinearLayout line=row(controls);
-        elapsed=txt(line,"00:00",12,WHITE);
+        elapsed=txt(line,"00:00",12,Color.WHITE);
         seek=new SeekBar(this);line.addView(seek,params(0,42));weight(seek);
         seek.setProgressTintList(android.content.res.ColorStateList.valueOf(0xff62dcb8));
         seek.setThumbTintList(android.content.res.ColorStateList.valueOf(0xff62dcb8));
-        end=txt(line,"00:00",12,WHITE);
+        end=txt(line,"00:00",12,Color.WHITE);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar s,int value,boolean user){if(user)elapsed.setText(clock(value));}
             public void onStartTrackingTouch(SeekBar s){dragging=true;}
@@ -142,7 +214,7 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
         counter.setText((index+1)+" / "+queue.clips.size()+"  ·  "+size(clip().size));
         previous.setEnabled(index>0);next.setEnabled(index+1<queue.clips.size());
         previous.setAlpha(previous.isEnabled()?1:.35f);next.setAlpha(next.isEnabled()?1:.35f);
-        tip.setText(queue.clips.size()>1?"左右滑动切换  ·  轻点画面播放或暂停":"轻点画面播放或暂停");
+        tip.setText(queue.clips.size()>1?"左右滑动切换 · 双击跳转 · 左亮度右音量":"轻点画面播放或暂停");
         result(false);
     }
     void result(boolean more){
@@ -210,7 +282,7 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
         stopStream();
         int ticket=generation;
         final Clip item=clip();
-        final int resume=position;
+        final int resume=position;final int quality=height;
         final boolean start=!paused;
         videoW=videoH=duration=0;completed=error=dragging=false;
         seek.setEnabled(false);seek.setProgress(0);elapsed.setText(clock(resume));end.setText("–:––");
@@ -223,7 +295,18 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
                 Bitmap cover=video?CloudThumbs.readVideo(this,key):null;
                 if(cover!=null)post(ticket,()->poster.setImageBitmap(cover));
                 if(ticket!=generation)return;
-                RemoteMedia src=new RemoteMedia(link,item.id,item.size,false);source=src;
+                long bytes=item.size;
+                if(quality!=0){
+                    post(ticket,()->message("NAS 正在准备 "+quality+"P 副本…\n可点原画直接播放"));
+                    while(ticket==generation){
+                        org.json.JSONObject response=new org.json.JSONObject(link.get("/stream?id="+item.id+"&h="+quality+"&prepare=1"));
+                        bytes=response.getLong("Size");if(bytes<0)throw new IOException("转码失败");
+                        if(bytes>0)break;
+                        Thread.sleep(1250);
+                    }
+                    if(ticket!=generation)return;
+                }
+                RemoteMedia src=new RemoteMedia(link,item.id,bytes,false).variant(item.id,quality);source=src;
                 if(ticket!=generation){src.close();return;}
                 MediaPlayer mp=player=new MediaPlayer();
                 mp.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -254,6 +337,7 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
                         int at=resume>0&&resume<d-1500?resume:0;
                         if(at>0)p.seekTo(at,MediaPlayer.SEEK_CLOSEST_SYNC);
                         if(start)p.start();
+                        if(speed!=1)try{p.setPlaybackParams(p.getPlaybackParams().setSpeed(speed));if(!start)p.pause();}catch(Exception ignored){}
                         post(ticket,()->{
                             ready=true;duration=d;position=at;videoW=w;videoH=h;fit();
                             if(video)VideoCovers.remember(key,d);

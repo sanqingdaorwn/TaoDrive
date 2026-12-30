@@ -7,12 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"taodrive/internal/pool"
 )
 
 // This path returns before any network binding, key generation, or file write.
 func audit(dir string, out io.Writer) error {
 	store := filepath.Join(dir, "Archive")
-	files, e := os.ReadDir(store)
+	files, e := pool.Entries(store)
 	if e != nil {
 		return fmt.Errorf("未找到归档目录，请核对位置: %w", e)
 	}
@@ -22,7 +23,7 @@ func audit(dir string, out io.Writer) error {
 		}
 	}
 	trash := filepath.Join(dir, "Trash")
-	bin, err := os.ReadDir(trash)
+	bin, err := pool.Entries(trash)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -61,7 +62,7 @@ func auditStore(store string, files []os.DirEntry, out io.Writer, bin bool) (int
 			partial++
 			continue
 		case ".json":
-			if _, err := os.Stat(filepath.Join(store, strings.TrimSuffix(name, ".json")+".data")); err != nil {
+			if _, err := os.Stat(pool.Path(filepath.Join(store, strings.TrimSuffix(name, ".json")+".data"))); err != nil {
 				failed++
 				fmt.Fprintln(out, "索引缺少原件", name)
 			}
@@ -77,7 +78,7 @@ func auditStore(store string, files []os.DirEntry, out io.Writer, bin bool) (int
 			meta, e := os.ReadFile(filepath.Join(store, id+".json"))
 			var item Item
 			spec, err := f.Info()
-			if !valid.MatchString(id) || e != nil || err != nil || !spec.Mode().IsRegular() || json.Unmarshal(meta, &item) != nil || item.ID != id || item.Size != spec.Size() || digest(filepath.Join(store, name)) != id {
+			if !valid.MatchString(id) || e != nil || err != nil || !spec.Mode().IsRegular() || json.Unmarshal(meta, &item) != nil || item.ID != id || item.Size != spec.Size() || digest(pool.Path(filepath.Join(store, name))) != id {
 				failed++
 				fmt.Fprintln(out, "校验失败", name)
 				continue

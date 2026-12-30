@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"taodrive/internal/pool"
 	"time"
 )
 
@@ -174,6 +175,11 @@ func (m *Manager) launch(q command) {
 	m.stats = task{Running: true, Kind: kind, Stage: "正在核对磁盘与原件", Started: time.Now().UnixMilli()}
 	go func() {
 		err := m.run(c, q)
+		if err == nil && q.Action != "restore" {
+			if e := m.Protect(); e != nil {
+				m.note("备份已写入，但只读保护设置失败")
+			}
+		}
 		m.Lock()
 		defer m.Unlock()
 		m.scanned = time.Time{}
@@ -280,6 +286,7 @@ func (m *Manager) status(force bool) map[string]any {
 		}
 	}
 	out["Choices"] = choices
+	out["Pool"] = pool.List()
 	if src.Health == "Warning" || src.Health == "Unhealthy" {
 		out["Warning"] = "Windows 报告主盘健康状态异常，请及时备份"
 	}
@@ -498,4 +505,42 @@ func (m *Manager) CheckObjects(progress func(int), fail func(string)) error {
 		}
 	}
 	return nil
+}
+
+func (m *Manager) Expand(letter string) error {
+	m.ops.Lock()
+	defer m.ops.Unlock()
+	vs, e := diskList()
+	if e != nil {
+		return e
+	}
+	src, id, e := source(vs)
+	if e != nil {
+		return e
+	}
+	v, e := lookup(vs, letter)
+	if e != nil {
+		return e
+	}
+	m.Lock()
+	c := m.settings
+	busy := m.stats.Running
+	m.Unlock()
+	if busy || src.Disk < 0 || v.Disk < 0 || v.Disk == src.Disk || v.Format != "NTFS" {
+		return fmt.Errorf("需要空闲的独立 NTFS 盘")
+	}
+	if c.Serial != "" {
+		b, _, err := dest(c, vs)
+		if err != nil || b.Disk == v.Disk {
+			return fmt.Errorf("请检查备份盘，不能与扩展盘共用")
+		}
+	}
+	for _, ext := range pool.List() {
+		for _, d := range vs {
+			if d.Serial == ext.Serial && d.Disk == v.Disk {
+				return fmt.Errorf("磁盘已加入")
+			}
+		}
+	}
+	return pool.Add(letter, v.Serial, id)
 }

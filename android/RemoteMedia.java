@@ -9,7 +9,7 @@ import javax.net.ssl.HttpsURLConnection;
 /** Seekable subranges of one authenticated object, shared by the player and frame reader. */
 final class RemoteMedia extends MediaDataSource {
     private final Link link;
-    private final String path;
+    private String path;
     private final long length;
     final boolean preview;
     private final int chunk;
@@ -25,6 +25,10 @@ final class RemoteMedia extends MediaDataSource {
         this.link=link;this.preview=preview;length=size;path="/file?id="+id;
         chunk=preview?128<<10:1024<<10;
         owner=Thread.currentThread();
+    }
+    RemoteMedia variant(String id,int height){
+        if(height!=0)path="/stream?id="+id+"&h="+height;
+        return this;
     }
     void checkOpen()throws InterruptedIOException{
         if(cancelled||(preview&&owner.isInterrupted()))throw new InterruptedIOException();

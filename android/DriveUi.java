@@ -13,12 +13,23 @@ import java.util.Locale;
 
 /** Shared native Android views. All dimensions below are in dp. */
 abstract class DriveUi extends Activity {
-    static final int INK=0xff143936, GREEN=0xff087761, MUTED=0xff5b726e,
+    static int INK=0xff143936, GREEN=0xff087761, MUTED=0xff5b726e,
             PAPER=0xfff3f7f5, LINE=0xffe7eeeb, MINT=0xffdef4e9, WHITE=Color.WHITE,
             RED=0xffa04a36, PALE=0xffecf2ef;
     static final int HOME=4, LIB=5, SYNC=6, ME=7, ARROW=8, NAS=9, LEAF=10,
             REFRESH=11, KEY=12, CHECK=13, QR=14, BACK=15;
     static final int MATCH=-1, WRAP=-2;
+    protected void onCreate(Bundle state){
+        int theme=Privacy.prefs(this).getInt("theme",0);
+        boolean dark=theme==2||theme==0&&(getResources().getConfiguration().uiMode&48)==32;
+        setTheme(dark?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);
+        super.onCreate(state);
+        INK=dark?0xffe3f3ed:0xff143936;GREEN=dark?0xff2b9b81:0xff087761;
+        MUTED=dark?0xffa6c3bb:0xff5b726e;PAPER=dark?0xff0d1919:0xfff3f7f5;
+        LINE=dark?0xff2b4140:0xffe7eeeb;MINT=dark?0xff193b34:0xffdef4e9;
+        WHITE=dark?0xff192928:Color.WHITE;RED=dark?0xffffaa94:0xffa04a36;PALE=dark?0xff2b4140:0xffecf2ef;
+        if(dark)getWindow().getDecorView().post(()->getWindow().getDecorView().setSystemUiVisibility(0));
+    }
     int dp(float value){return Math.round(value*getResources().getDisplayMetrics().density);}
     int dim(int value){return value<0?value:dp(value);}
     LinearLayout.LayoutParams params(int w,int h){return new LinearLayout.LayoutParams(dim(w),dim(h));}
@@ -67,7 +78,7 @@ abstract class DriveUi extends Activity {
         t.setBackground(touch(0,12));pad(t,5,4);t.setOnClickListener(f);return t;
     }
     TextView button(LinearLayout p,String s,View.OnClickListener f){
-        TextView t=bold(p,s,16,WHITE);t.setBackground(touch(GREEN,16));t.setMinHeight(dp(50));
+        TextView t=bold(p,s,16,Color.WHITE);t.setBackground(touch(GREEN,16));t.setMinHeight(dp(50));
         t.setGravity(Gravity.CENTER);pad(t,10,9);t.setOnClickListener(f);return t;
     }
     LinearLayout heading(LinearLayout p,String title){

@@ -66,6 +66,7 @@ func TestFoldersAreMetadata(t *testing.T) {
 	root := t.TempDir()
 	store := filepath.Join(root, "Archive")
 	os.MkdirAll(store, 0700)
+	os.MkdirAll(filepath.Join(root, "Trash"), 0700)
 	x := []byte("archived content")
 	id := hash(x)
 	name := "VID_20240515_121500.mp4"

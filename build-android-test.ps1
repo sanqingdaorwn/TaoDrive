@@ -1,0 +1,35 @@
+﻿param(
+    [string]$BuildTools="$env:LOCALAPPDATA\Android\Sdk\build-tools\35.0.0",
+    [string]$AndroidJar="$env:LOCALAPPDATA\Android\Sdk\platforms\android-36\android.jar",
+    [string]$TestKey=""
+)
+# The original-package output is unsigned. Only the separate preview can use a test key.
+$ErrorActionPreference='Stop'
+function Invoke-AndroidTool($tool){ & $tool @args; if($LASTEXITCODE){throw "$tool failed"} }
+Push-Location $PSScriptRoot
+try {
+    $src="$PSScriptRoot\android"
+    $stage="$PSScriptRoot\build\android-test"
+    $classes="$stage\classes"
+    New-Item -ItemType Directory -Force $classes,"$stage\dex",release | Out-Null
+    $sources=(Get-ChildItem "$src\*.java").FullName
+    Invoke-AndroidTool javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $AndroidJar -classpath "$src\zxing.jar;$BuildTools\core-lambda-stubs.jar" -d "$classes" @sources
+    Invoke-AndroidTool jar cf "$stage\app.jar" -C $classes .
+    Invoke-AndroidTool java -cp "$BuildTools\lib\d8.jar" com.android.tools.r8.D8 --min-api 26 --lib "$AndroidJar" --output "$stage\dex" "$stage\app.jar" "$src\zxing.jar"
+    Invoke-AndroidTool "$BuildTools\aapt2.exe" compile --dir "$src\res" -o "$stage\res.zip"
+    foreach($kind in @("original","test")){
+        $xml=Get-Content "$src\AndroidManifest.xml" -Raw -Encoding UTF8
+        if($kind -eq "test"){
+            $xml=$xml.Replace('package="cn.taodrive"','package="cn.taodrive.preview09"').Replace('android:name=".','android:name="cn.taodrive.').Replace('android:label="桃夭云盘"','android:label="桃夭云盘·测试"')
+        }
+        [IO.File]::WriteAllText("$stage\AndroidManifest.xml",$xml,[Text.UTF8Encoding]::new($false))
+        Invoke-AndroidTool "$BuildTools\aapt2.exe" link -o "$stage\base.apk" -I "$AndroidJar" --manifest "$stage\AndroidManifest.xml" "$stage\res.zip"
+        Invoke-AndroidTool jar uf "$stage\base.apk" -C "$stage\dex" classes.dex
+        Invoke-AndroidTool "$BuildTools\zipalign.exe" -f 4 "$stage\base.apk" "$stage\$kind-aligned.apk"
+    }
+    if($TestKey){
+        if(!$env:TAO_TEST_PASS){throw 'Set TAO_TEST_PASS for the local test key'}
+        Invoke-AndroidTool java -jar "$BuildTools\lib\apksigner.jar" sign --ks "$TestKey" --ks-pass env:TAO_TEST_PASS --out release/TaoDrive-0.9-test.apk "$stage\test-aligned.apk"
+        Invoke-AndroidTool java -jar "$BuildTools\lib\apksigner.jar" verify --verbose release/TaoDrive-0.9-test.apk
+    }
+} finally {Pop-Location}

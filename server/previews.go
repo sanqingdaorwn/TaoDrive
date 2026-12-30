@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"taodrive/internal/pool"
 	"time"
 )
 
@@ -36,7 +37,7 @@ func durable(file string, data []byte) error {
 	return os.Rename(f.Name(), file)
 }
 func (d *Drive) encoder() string {
-	path := filepath.Join(filepath.Dir(d.root), "tools", "ffmpeg.exe")
+	path := filepath.Join(d.programDir(), "tools", "ffmpeg.exe")
 	if s, e := os.Stat(path); e == nil && s.Mode().IsRegular() {
 		return path
 	}
@@ -97,7 +98,7 @@ func (d *Drive) prepare(x Item) {
 	if !valid.MatchString(x.ID) {
 		return
 	}
-	path := filepath.Join(d.root, "Archive", x.ID+".data")
+	path := pool.Path(filepath.Join(d.root, "Archive", x.ID+".data"))
 	if !missing(filepath.Join(d.root, "Thumbs", x.ID+".jpg")) || missing(path) {
 		return
 	}
@@ -118,7 +119,7 @@ func (d *Drive) warmup() {
 	// The single background worker yields to recent uploads.
 	for {
 		dir := filepath.Join(d.root, "Archive")
-		list, _ := os.ReadDir(dir)
+		list, _ := pool.Entries(dir)
 		var count, total int64
 		for _, f := range list {
 			if strings.HasSuffix(f.Name(), ".data") {
@@ -131,6 +132,13 @@ func (d *Drive) warmup() {
 		d.stats.count.Store(count)
 		d.stats.size.Store(total)
 		for _, f := range list {
+			for !d.due("thumbHour") {
+				select {
+				case x := <-d.warm:
+					d.prepare(x)
+				case <-time.After(time.Minute):
+				}
+			}
 			select {
 			case x := <-d.warm:
 				d.prepare(x)

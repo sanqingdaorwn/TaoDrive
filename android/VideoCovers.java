@@ -33,6 +33,7 @@ final class VideoCovers {
         Bitmap hit=rendered.get(key);
         if(hit==null)hit=CloudThumbs.readVideo(context,key);
         if(hit!=null)return hit;
+        if(link.offline)return null;
         Long last=failed.get(key);
         if(last!=null&&SystemClock.elapsedRealtime()-last<90000)return null;
         Library.check();

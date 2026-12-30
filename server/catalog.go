@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"taodrive/internal/pool"
 	"time"
 )
 
@@ -19,6 +20,7 @@ type Catalog struct {
 	active  bool
 }
 type Source struct {
+	Organized          bool
 	Folders            []string
 	Media              string
 	Captured, Modified int64
@@ -130,7 +132,7 @@ func (d *Drive) recordSources(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Folder names are labels, never paths to open or create on the NAS.
-		if _, e := os.Stat(filepath.Join(d.root, "Archive", row.ID+".data")); e != nil {
+		if _, e := os.Stat(pool.Path(filepath.Join(d.root, "Archive", row.ID+".data"))); e != nil {
 			bad(w, 404)
 			return
 		}
@@ -149,7 +151,7 @@ func (d *Drive) recordSources(w http.ResponseWriter, r *http.Request) {
 	for _, row := range in {
 		s := next[row.ID]
 		name := strings.Trim(row.Folder, "/ ")
-		if name != "" && !slices.Contains(s.Folders, name) && len(s.Folders) < 256 {
+		if !s.Organized && name != "" && !slices.Contains(s.Folders, name) && len(s.Folders) < 256 {
 			s.Folders = append(slices.Clone(s.Folders), name)
 		}
 		if s.Media == "" || s.Media == "file" {
@@ -206,9 +208,9 @@ func (d *Drive) catalogList(w http.ResponseWriter, items []Item) {
 		c.active = true
 		go func() {
 			for i, x := range work {
-				found := probe(filepath.Join(d.root, "Archive", x.ID+".data"), x.Name)
+				found := probe(pool.Path(filepath.Join(d.root, "Archive", x.ID+".data")), x.Name)
 				c.Lock()
-				if !missing(filepath.Join(d.root, "Archive", x.ID+".data")) {
+				if !missing(pool.Path(filepath.Join(d.root, "Archive", x.ID+".data"))) {
 					c.Found[x.ID] = found
 				}
 				if (i+1)%512 == 0 || i+1 == len(work) {

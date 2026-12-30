@@ -24,7 +24,8 @@ final class Catalog {
     private JSONArray batch=new JSONArray();
 
     Catalog(String data)throws Exception{
-        Object raw=new JSONTokener(data).nextValue();
+        this(new JSONTokener(data).nextValue());}
+    Catalog(Object raw)throws Exception{
         supported=raw instanceof JSONObject;
         items=supported?((JSONObject)raw).getJSONArray("Items"):(JSONArray)raw;
         pending=supported?((JSONObject)raw).optInt("Pending"):0;
@@ -41,7 +42,7 @@ final class Catalog {
     }
     static boolean hasFolder(JSONObject f,String folder){
         if(f==null)return false;
-        if(folder.isEmpty())return true;
+        if(folder.isEmpty()||f.optBoolean("Organized"))return true;
         JSONArray dirs=f.optJSONArray("Folders");
         if(dirs!=null)for(int i=0;i<dirs.length();i++)if(folder.equals(dirs.optString(i)))return true;
         return false;

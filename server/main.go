@@ -8,12 +8,10 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	qr "github.com/skip2/go-qrcode"
 	"io"
 	"log"
 	"math/big"
@@ -26,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"taodrive/internal/pool"
 	"taodrive/internal/storage"
 	"time"
 )
@@ -37,6 +36,15 @@ type Item struct {
 	When int64
 }
 type Drive struct {
+	pages    pages
+	devices  map[string]device
+	port     string
+	users    *accounts // Only on the original library. Management uses local stdin.
+	memberID string
+	disabled bool // protected by mu
+	indexMu  sync.Mutex
+	encode   chan struct{}
+
 	storage    *storage.Manager
 	root, code string
 	until      time.Time
@@ -90,6 +98,10 @@ var valid = regexp.MustCompile("^[a-f0-9]{64}$")
 func (d *Drive) auth(w http.ResponseWriter, r *http.Request) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.disabled {
+		bad(w, 403)
+		return false
+	}
 	a := r.Header.Get("Authorization")
 	if !strings.HasPrefix(a, "Bearer ") {
 		bad(w, 401)
@@ -98,26 +110,26 @@ func (d *Drive) auth(w http.ResponseWriter, r *http.Request) bool {
 	t := strings.TrimPrefix(a, "Bearer ")
 	if r.URL.Path == "/pair" && r.Method == "POST" {
 		if time.Now().Before(d.until) && d.code != "" && subtle.ConstantTimeCompare([]byte(t), []byte(d.code)) == 1 {
-			key := token()
-			if os.WriteFile(filepath.Join(d.root, "device"), []byte(hash([]byte(key))), 0600) != nil {
+			if d.memberID != "" && r.Header.Get("X-Tao-Account") != d.memberID {
+				// Older phones use the certificate alone as a cache key.
+				bad(w, 426)
+				return false
+			}
+			key := d.credential()
+			if d.addDevice(key, r.URL.Query().Get("name")) != nil {
 				bad(w, 500)
 				return false
 			}
 			d.code = ""
 			os.Remove(filepath.Join(d.root, "Pair.html"))
 			send(w, map[string]string{"key": key})
-			log.Print("手机已配对 / paired")
+			log.Print("设备已配对 / paired")
 			return false
 		}
 		bad(w, 403)
 		return false
 	}
-	b, e := os.ReadFile(filepath.Join(d.root, "device"))
-	if e != nil || subtle.ConstantTimeCompare(b, []byte(hash([]byte(t)))) != 1 {
-		bad(w, 401)
-		return false
-	}
-	return true
+	return d.authorize(w, r)
 }
 func digest(path string) string {
 	f, e := os.Open(path)
@@ -136,41 +148,81 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !d.auth(w, r) {
 		return
 	}
+	if r.Method == "GET" {
+		switch r.URL.Path {
+		case "/manifest":
+			d.page(w, r)
+			return
+		case "/addresses":
+			send(w, map[string]any{"hosts": addresses(d.port), "version": 9})
+			return
+		case "/updates":
+			d.updates(w, r)
+			return
+		}
+	}
+	if r.Method == "POST" && r.URL.Path == "/safety" {
+		var ids []string
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&ids) != nil || len(ids) == 0 || len(ids) > 128 {
+			bad(w, 400)
+			return
+		}
+		if d.memberID != "" {
+			// The original vault's second disk never proves a member has a backup.
+			result := map[string]string{}
+			for _, id := range ids {
+				if !valid.MatchString(id) {
+					continue
+				}
+				base := filepath.Join(d.root, "Archive", id)
+				if missing(base + ".json") {
+					result[id] = "absent"
+				} else if digest(base+".data") != id {
+					result[id] = "error"
+				} else {
+					result[id] = "single"
+				}
+			}
+			send(w, result)
+		} else if d.storage != nil {
+			send(w, d.storage.Safety(ids, r.URL.Query().Get("fresh") == "1"))
+		} else {
+			bad(w, 503)
+		}
+		return
+	}
+	if r.Method == "POST" && r.URL.Path == "/organize" {
+		d.organize(w, r)
+		return
+	}
+	if r.URL.Path == "/storage" && d.memberID != "" {
+		bad(w, 403)
+		return
+	}
 	if r.URL.Path == "/storage" && d.storage != nil {
 		d.storage.ServeHTTP(w, r)
 		return
 	}
 	if r.Method == "POST" && (r.URL.Path == "/trash" || r.URL.Path == "/restore") {
 		d.changeTrash(w, r)
+		d.pages.dirty.Add(1)
 		return
 	}
 	if r.Method == "POST" && r.URL.Path == "/sources" {
 		d.bins.RLock()
 		defer d.bins.RUnlock()
 		d.recordSources(w, r)
+		d.pages.dirty.Add(1)
 		return
 	}
 	store := filepath.Join(d.root, "Archive")
 	if r.URL.Path == "/list" && r.Method == "GET" {
 		d.bins.RLock()
 		defer d.bins.RUnlock()
-		files, e := os.ReadDir(store)
+		items, e := d.indexed(store)
 		if e != nil {
 			bad(w, 500)
 			return
-		}
-		items := []Item{}
-		for _, f := range files {
-			if !strings.HasSuffix(f.Name(), ".json") {
-				continue
-			}
-			b, e := os.ReadFile(filepath.Join(store, f.Name()))
-			var x Item
-			if e == nil && json.Unmarshal(b, &x) == nil && valid.MatchString(x.ID) {
-				if s, e := os.Stat(filepath.Join(store, x.ID+".data")); e == nil && s.Size() == x.Size {
-					items = append(items, x)
-				}
-			}
 		}
 		sort.Slice(items, func(i, j int) bool { return items[i].When > items[j].When })
 		if r.URL.Query().Get("catalog") == "1" {
@@ -187,7 +239,7 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	base := filepath.Join(store, id)
-	file := base + ".data"
+	file := pool.Path(base + ".data")
 	part := base + ".part"
 	if r.Method == "GET" && r.URL.Path == "/thumb" {
 		if q.Get("bin") == "1" {
@@ -197,7 +249,7 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				bad(w, 404)
 				return
 			}
-			file = bin + ".data"
+			file = pool.Path(bin + ".data")
 		}
 		if q.Get("poster") == "1" {
 			if _, e := os.Stat(file); e != nil {
@@ -213,6 +265,10 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		d.thumbnail(w, r, id, file)
+		return
+	}
+	if r.Method == "GET" && r.URL.Path == "/stream" {
+		d.stream(w, r, file, id)
 		return
 	}
 	if r.Method == "GET" && r.URL.Path == "/file" {
@@ -249,6 +305,14 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer lane.Unlock()
 	d.upload.RLock()
 	defer d.upload.RUnlock()
+	if d.memberID == "" {
+		if e := pool.Assign(id, size); e != nil {
+			bad(w, 503)
+			return
+		}
+	}
+	file = pool.Path(base + ".data")
+	part = pool.Path(part)
 	bin := filepath.Join(d.root, "Trash", id)
 	if !missing(bin+".stamp") || !missing(bin+".data") || !missing(bin+".json") ||
 		(q.Get("scheduled") == "1" && !missing(bin+".skip")) {
@@ -317,6 +381,7 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				bad(w, 500)
 				return
 			}
+			d.pages.dirty.Add(1)
 			d.stats.count.Add(1)
 			d.stats.size.Add(size)
 			select {
@@ -341,8 +406,14 @@ func main() {
 				dir = filepath.Join(dir, "TaoVault")
 			}
 		}
+		check(pool.Init(dir))
 		check(audit(dir, os.Stdout))
 		return
+	}
+	if _, err := os.Stat(filepath.Join(dir, "identity.pem")); os.IsNotExist(err) {
+		if members, e := os.ReadDir(filepath.Join(filepath.Dir(dir), "TaoUsers")); e == nil && len(members) > 0 {
+			log.Fatal("检测到用户库，缺少原服务身份。请先恢复原 TaoVault/identity.pem。")
+		}
 	}
 	if _, err := os.Stat(filepath.Join(dir, "Archive")); err == nil {
 		if _, err := os.Stat(filepath.Join(dir, "identity.pem")); os.IsNotExist(err) {
@@ -355,11 +426,22 @@ func main() {
 		}
 	}
 	check(os.MkdirAll(filepath.Join(dir, "Archive"), 0700))
+	check(pool.Init(dir))
 	k := cert(dir)
-	d := &Drive{root: dir, code: token(), until: time.Now().Add(10 * time.Minute)}
-	listen := ":24483"
-	if len(os.Args) > 1 && os.Args[1] == "--local-test" {
-		listen = "127.0.0.1:24483"
+	d := &Drive{root: dir}
+	d.port = "24483"
+	d.encode = make(chan struct{}, 1)
+	if b, e := os.ReadFile(filepath.Join(filepath.Dir(dir), "Port.txt")); e == nil {
+		n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		if err != nil || n < 24500 || n > 24599 {
+			log.Fatal("独立空间端口应为 24500 到 24599")
+		}
+		d.port = strconv.Itoa(n)
+	}
+	listen := ":" + d.port
+	local := len(os.Args) > 1 && os.Args[1] == "--local-test" || len(os.Args) == 3 && os.Args[1] == "--desktop" && os.Args[2] == "--local-test"
+	if local {
+		listen = "127.0.0.1:" + d.port
 	}
 	ln, e := net.Listen("tcp", listen)
 	check(e)
@@ -377,45 +459,10 @@ func main() {
 			d.upload.Unlock()
 		}
 	})
-	ips, _ := net.Interfaces()
-	var lan, v6 []string
-	for _, i := range ips {
-		if i.Flags&net.FlagUp == 0 {
-			continue
-		}
-		aa, _ := i.Addrs()
-		for _, a := range aa {
-			ip, _, _ := net.ParseCIDR(a.String())
-			if !ip.IsGlobalUnicast() {
-				continue
-			}
-			s := net.JoinHostPort(ip.String(), "24483")
-			if ip.To4() != nil && ip.IsPrivate() {
-				lan = append(lan, s)
-			} else if ip.To4() == nil && ip[0]&0xe0 == 0x20 && !strings.HasPrefix(s, "[2001:0:") {
-				v6 = append(v6, s)
-			}
-		}
-	}
-	if len(v6) > 6 {
-		v6 = v6[:6]
-	}
-	hosts := append(lan, v6...)
-	if listen != ":24483" {
-		hosts = append([]string{listen}, hosts...)
-	}
-	if len(hosts) == 0 {
-		hosts = []string{"127.0.0.1:24483"}
-	}
-	b, _ := json.Marshal(map[string]any{"pin": hash(k.Certificate[0]), "hosts": hosts, "pair": d.code})
-	img, e := qr.Encode(string(b), qr.Medium, 600)
-	check(e)
-	page := "<meta charset=utf-8><title>桃夭云盘</title><style>body{text-align:center;background:#f0f6f4;color:#154638;font:18px Microsoft YaHei;padding:4vh}img{width:min(60vh,92vw);border-radius:16px}</style><h1>桃夭云盘 · 连接手机</h1><p>用桃夭云盘扫码。10 分钟内有效，配对后旧手机将失效。请勿分享。</p><img src='data:image/png;base64," + base64.StdEncoding.EncodeToString(img) + "'><p>仅限直连 · 归档端口 TCP 24483 · 保持服务窗口运行</p>"
-	check(os.WriteFile(filepath.Join(dir, "Pair.html"), []byte(page), 0600))
-	time.AfterFunc(10*time.Minute, func() { os.Remove(filepath.Join(dir, "Pair.html")) })
-	log.Print("TaoDrive P2P / TCP 24483. Open TaoVault/Pair.html within 10 minutes. Keep running.")
-	log.Print(hosts)
-	srv := http.Server{Handler: d, ReadHeaderTimeout: 8 * time.Second, ReadTimeout: 2 * time.Minute, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	d.users = newAccounts(d, hash(k.Certificate[0]), local)
+	check(d.users.invite("owner"))
+	log.Print("TaoDrive P2P / TCP " + d.port + ". Open TaoVault/Pair.html within 10 minutes. Keep running.")
+	srv := http.Server{Handler: d.users, ReadHeaderTimeout: 8 * time.Second, ReadTimeout: 2 * time.Minute, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	d.begin(&srv)
 	err := srv.Serve(tls.NewListener(measuredListener{ln, &d.stats}, &tls.Config{Certificates: []tls.Certificate{k}, MinVersion: tls.VersionTLS12}))
 	if err != http.ErrServerClosed {

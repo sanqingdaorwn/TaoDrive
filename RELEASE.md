@@ -1,12 +1,13 @@
-# 桃夭云盘 0.8 · 归档管理
+# 桃夭云盘 0.9 · 多用户交付预览
 
-Windows 提供管理中心，安卓端改善归档浏览和存储信息展示。随包提供视频处理组件。
+引入普通电脑客户端、同端口多用户和副本状态功能。本条对应带 TaoClient 的交付工程，安卓附件为测试包。
 
 ## 下载
 
-- `TaoDrive-Windows-0.8.zip` 用于Windows NAS 服务端安装。
-- `TaoDrive-0.8.apk` 用于Android 原包名渠道安装。
-- `TaoDrive-source-0.8.zip` 用于查看或继续开发本版工程。
+- `TaoDrive-Windows-0.9.zip` 用于Windows NAS 服务端安装。
+- `TaoDrive-0.9-test.apk` 用于测试渠道留档。
+- `TaoClient-0.9.exe` 用于普通 Windows 电脑访问云盘。
+- `TaoDrive-source-0.9.zip` 用于查看或继续开发本版工程。
 
 ## 安装与升级
 

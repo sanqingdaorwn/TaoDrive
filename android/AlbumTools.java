@@ -45,6 +45,7 @@ final class AlbumTools {
         TextView text=a.shortText(a.action(r,query.isEmpty()?"搜索文件或目录":query,v->search()));
         text.setGravity(Gravity.CENTER_VERTICAL);a.weight(text);text.setBackground(a.touch(DriveUi.WHITE,12));a.pad(text,10,4);
         a.action(r,stars?"★ 已收藏":"☆ 收藏",v->{stars=!stars;a.endPicking();a.render(false);});
+        a.action(r,"智能",v->a.extras.smart());
         a.action(r,"时间轴",v->{
             String[] labels={"按年","按月","按日"};
             new AlertDialog.Builder(a).setTitle("时间轴 · 最新在前").setSingleChoiceItems(labels,period,(d,i)->{

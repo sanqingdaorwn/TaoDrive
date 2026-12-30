@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"taodrive/internal/pool"
 	"time"
 )
 
@@ -143,6 +144,20 @@ func dest(c config, vs []volume) (volume, string, error) {
 	}
 	if src.Disk < 0 || v.Disk < 0 {
 		return v, "", fmt.Errorf("无法确认磁盘编号，暂时无法安全备份。请检查 Windows 磁盘管理")
+	}
+	for _, ext := range pool.List() {
+		present := false
+		for _, disk := range vs {
+			if disk.Serial == ext.Serial && disk.Disk >= 0 {
+				present = true
+				if disk.Disk == v.Disk {
+					return v, "", fmt.Errorf("扩展盘不能作为备份盘")
+				}
+			}
+		}
+		if !present {
+			return v, "", fmt.Errorf("扩展盘离线，请检查连接")
+		}
 	}
 	if src.Disk == v.Disk || src.Serial == v.Serial {
 		return v, "", fmt.Errorf("备份盘不能与原库在同一块磁盘上")

@@ -1,0 +1,48 @@
+plugins { id 'base' }
+repositories { mavenCentral() }
+configurations { testLib {
+ attributes {
+ attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME))
+ attribute(TargetJvmEnvironment.TARGET_JVM_ENVIRONMENT_ATTRIBUTE, objects.named(TargetJvmEnvironment, TargetJvmEnvironment.STANDARD_JVM))
+ }
+}}
+dependencies {
+ testLib('org.robolectric:robolectric:4.14.1') {
+  exclude group:'androidx.test'
+  exclude group:'androidx.test.espresso'
+  exclude group:'androidx.annotation'
+  exclude module:'nativeruntime-dist-compat'
+ }
+ testLib('junit:junit:4.13.2')
+}
+tasks.register("libraries",Copy){
+ from configurations.testLib
+ into '../build/ui-test/lib'
+}
+
+
+
+
+repositories { google() }
+configurations { safetySdk; testMonitor; testAnnotation }
+dependencies {
+    safetySdk 'org.robolectric:android-all:15-robolectric-12650502@jar'
+    testMonitor 'androidx.test:monitor:1.7.2@aar'
+    testMonitor 'androidx.test.espresso:espresso-idling-resource:3.6.1@aar'
+    testAnnotation 'androidx.annotation:annotation:1.3.0@jar'
+}
+tasks.register("safetyDependencies") {
+    dependsOn("libraries")
+    doLast {
+        copy {from configurations.safetySdk; into '../build/ui-test/resolved'}
+        copy {from configurations.testAnnotation; into '../build/ui-test/lib'}
+        configurations.testMonitor.files.each { aar ->
+            copy {
+                from zipTree(aar)
+                include 'classes.jar'
+                rename { aar.name + '.jar' }
+                into '../build/ui-test/lib'
+            }
+        }
+    }
+}

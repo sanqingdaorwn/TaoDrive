@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"taodrive/internal/pool"
 	"time"
 )
 
@@ -28,7 +29,7 @@ type change struct {
 }
 
 func missing(path string) bool {
-	_, err := os.Lstat(path)
+	_, err := os.Lstat(pool.Path(path))
 	return os.IsNotExist(err)
 }
 func pairItem(base, id string) (Item, bool) {
@@ -37,7 +38,7 @@ func pairItem(base, id string) (Item, bool) {
 	if err != nil || json.Unmarshal(b, &item) != nil || item.ID != id || item.Size < 1 {
 		return item, false
 	}
-	s, err := os.Lstat(base + ".data")
+	s, err := os.Lstat(pool.Path(base + ".data"))
 	return item, err == nil && s.Mode().IsRegular() && s.Size() == item.Size
 }
 func readDeletion(base, id string) (deletion, bool) {
@@ -71,7 +72,7 @@ func movePair(src, dst string) bool {
 	if !missing(dst+".json") || !missing(dst+".data") || os.Rename(src+".json", dst+".json") != nil {
 		return false
 	}
-	if os.Rename(src+".data", dst+".data") != nil {
+	if os.Rename(pool.Path(src+".data"), pool.Path(dst+".data")) != nil {
 		if missing(src + ".json") {
 			_ = os.Rename(dst+".json", src+".json")
 		}
@@ -262,7 +263,7 @@ func (d *Drive) purgeExpired(ids []string) {
 				continue
 			}
 			// Keep the original if the backup exclusion cannot be recorded.
-			if os.WriteFile(b+".skip", nil, 0600) != nil || os.Remove(b+".data") != nil {
+			if os.WriteFile(b+".skip", nil, 0600) != nil || os.Remove(pool.Path(b+".data")) != nil {
 				log.Print("Unable to expire trash item ", id[:10])
 				continue
 			}

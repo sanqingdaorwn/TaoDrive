@@ -9,7 +9,7 @@ using System.Web.Script.Serialization;
 using Microsoft.Win32;
 using System.Threading;
 
-class Desk:Form {
+partial class Desk:Form {
     static readonly Color Ink=Color.FromArgb(21,54,50),Green=Color.FromArgb(13,116,94),Blue=Color.FromArgb(66,111,162),Grey=Color.FromArgb(89,113,108),Paper=Color.FromArgb(242,247,244);
     readonly string home=AppDomain.CurrentDomain.BaseDirectory;
     Label state,volume,rate,activity,check,notice;
@@ -90,12 +90,12 @@ class Desk:Form {
         try{
             var d=json.Deserialize<Dictionary<string,object>>(data);
             var s=Map(d,"Storage");var main=Map(s,"Main");var dest=Map(s,"Target");
-            if(!leaving)state.Text="●  服务运行中    TCP 24483";
+            latest=d;if(!leaving)state.Text="●  运行中  ·  "+S(d,"Port");
             a.Show(main,"暂时无法读取");b.Show(dest,S(s,"Letter")==""?"请在手机上选择硬盘":"备份盘离线");
             var now=DateTime.Now;double seconds=(now-previous).TotalSeconds;
             if(rx>=0&&seconds>.01)rate.Text=String.Format("接收  {0:0.0} MB/s      发送  {1:0.0} MB/s",(N(d,"Rx")-rx)/seconds/1e6,(N(d,"Tx")-tx)/seconds/1e6);
             rx=N(d,"Rx");tx=N(d,"Tx");previous=now;
-            volume.Text=String.Format("{0:N0} 个归档   ·   {1}",N(d,"Files"),Unit(N(d,"Bytes")));
+            volume.Text=String.Format("主库  {0:N0} 个   ·   {1}",N(d,"Files"),Unit(N(d,"Bytes")));
             var job=Map(s,"Task");
             working=S(d,"Checking")=="True"||S(d,"Busy")=="True";
             string status=S(d,"Busy")=="True"?"正在备份或恢复":S(job,"Stage");
@@ -129,11 +129,13 @@ class Desk:Form {
     }
     const string runKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     Desk(bool silent){
-        Text="桃夭云盘 0.8  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
+        Text="桃夭云盘 0.9  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
         StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
         ClientSize=new Size(890,696);FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
-        TextAt(this,"桃夭云盘",26,13,210,43,20,Ink,true);state=TextAt(this,"正在启动…",218,19,330,35,11,Green,true);
-        Btn(this,"配对二维码",600,19,120,()=>Open(Path.Combine(home,@"TaoVault\Pair.html")));
+        TextAt(this,"桃夭云盘",26,13,210,43,20,Ink,true);state=TextAt(this,"正在启动…",200,19,170,35,10,Green,true);
+        Btn(this,"用户管理",373,19,105,Users,true);
+        Btn(this,"管理与维护",488,19,102,Advanced);
+        Btn(this,"主用户配对",600,19,120,Pair);
         Btn(this,"退出服务",732,19,130,ExitServer);
         var head=Box(26,72,836,68);
         volume=TextAt(head,"正在统计归档…",18,10,360,46,15,Ink,true);
@@ -148,9 +150,9 @@ class Desk:Form {
         weekly=new CheckBox{Text="每周核验原件和备份",Bounds=new Rectangle(20,89,210,29)};ops.Controls.Add(weekly);
         weekly.CheckedChanged+=(s,e)=>{if(!syncing)Send(weekly.Checked?"weekly-on":"weekly-off");};
         boot=new CheckBox{Text="登录 Windows 后自动启动",Bounds=new Rectangle(247,89,290,29)};ops.Controls.Add(boot);
-        using(var k=Registry.CurrentUser.OpenSubKey(runKey)){boot.Checked=k!=null&&k.GetValue("TaoDriveDesk")!=null;}
+        using(var k=Registry.CurrentUser.OpenSubKey(runKey)){boot.Checked=k!=null&&k.GetValue(BootName())!=null;}
         boot.CheckedChanged+=(s,e)=>{try{using(var k=Registry.CurrentUser.CreateSubKey(runKey)){
-            if(boot.Checked)k.SetValue("TaoDriveDesk","\""+Application.ExecutablePath+"\" --tray");else k.DeleteValue("TaoDriveDesk",false);
+            if(boot.Checked)k.SetValue(BootName(),"\""+Application.ExecutablePath+"\" --tray");else k.DeleteValue(BootName(),false);
         }}catch(Exception ex){Log(ex.Message);}};
         notice=TextAt(ops,"关闭窗口后继续在托盘运行。",18,120,620,34,9,Grey,false);
         TextAt(this,"运行记录",28,475,300,32,11,Ink,true);
@@ -166,8 +168,10 @@ class Desk:Form {
     [STAThread] static void Main(string[] args){
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
         bool created;
-        using(var mutex=new Mutex(true,@"Local\TaoDriveDesk08",out created)){
+        if(args.Length>0&&args[0]=="--replace"){Upgrade(args);return;}
+        using(var mutex=new Mutex(true,@"Local\TaoDriveDesk09"+Port(),out created)){
             if(!created){MessageBox.Show("管理中心已打开，请双击任务栏托盘里的图标。");return;}
+            if(Upgrade(args))return;
             Application.Run(new Desk(args.Length>0&&args[0]=="--tray"));
         }
     }

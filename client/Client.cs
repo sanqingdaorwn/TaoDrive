@@ -1,0 +1,345 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Linq;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Net;
+using System.Windows.Forms;
+
+namespace TaoClient {
+    sealed class LibraryList : ListView {
+        public LibraryList(){DoubleBuffered=true;}
+    }
+    public sealed class ClientWindow : Form {
+        static readonly Color Forest=Color.FromArgb(15,62,54),Mint=Color.FromArgb(14,117,95),
+          Light=Color.FromArgb(229,244,237),Paper=Color.FromArgb(245,248,246),
+          Ink=Color.FromArgb(24,51,47),Muted=Color.FromArgb(87,112,106),Accent=Color.FromArgb(255,182,148);
+        static readonly string[] Sections={"全部文件","图片","视频","音频","其他文件","回收站"};
+        static readonly string[] Types={"","photo","video","audio","file","trash"};
+        readonly Button[] nav=new Button[6];
+        readonly LibraryList grid=new LibraryList();
+        readonly List<Connection> accounts=new List<Connection>();
+        readonly Button picker;
+        readonly TextBox query=new TextBox();
+        readonly ProgressBar meter=new ProgressBar();
+        Label title,subtitle,hint,status,selection;
+        Button add,forget,send,get,preview,rename,trash,refresh,stop;
+        DriveApi api;
+        Snapshot snapshot;
+        Entry[] rows=new Entry[0];
+        int tab;
+        CancellationTokenSource work;
+        public ClientWindow(){
+            Text="桃夭云盘  ·  电脑客户端";
+            Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            StartPosition=FormStartPosition.CenterScreen;
+            Font=new Font("Microsoft YaHei UI",10);
+            AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
+            ClientSize=new Size(1050,680);MinimumSize=new Size(990,618);BackColor=Paper;ForeColor=Ink;
+            var rail=PanelAt(this,0,0,213,680,Forest);rail.Anchor=AnchorStyles.Left|AnchorStyles.Top|AnchorStyles.Bottom;
+            rail.Paint+=(s,e)=>{
+                e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+                using(var peach=new SolidBrush(Accent)){
+                    e.Graphics.FillEllipse(peach,25,31,26,25);e.Graphics.FillEllipse(peach,36,31,24,25);
+                    e.Graphics.FillPolygon(peach,new[]{new Point(28,51),new Point(43,61),new Point(57,50)});
+                    using(var arrow=new Pen(Forest,2.6f)){
+                        e.Graphics.DrawLines(arrow,new[]{new Point(36,45),new Point(43,38),new Point(50,45)});
+                        e.Graphics.DrawLine(arrow,43,38,43,53);
+                    }
+                }
+                using(var leaf=new SolidBrush(Color.FromArgb(145,209,170)))
+                    e.Graphics.FillClosedCurve(leaf,new[]{new Point(42,29),new Point(48,21),new Point(61,20),new Point(54,28)});
+            };
+            LabelAt(rail,"桃夭云盘",70,16,133,49,17,Color.White,true);
+            LabelAt(rail,"当前用户",23,91,158,25,9,Color.FromArgb(163,202,186),false);
+            picker=ButtonAt(rail,"尚未连接",22,121,169,34,PickAccount,false);
+            picker.TextAlign=ContentAlignment.MiddleLeft;picker.BackColor=Color.White;picker.AutoEllipsis=true;
+            add=ButtonAt(rail,"＋ 连接用户",22,160,110,34,PairDialog,false);
+            forget=ButtonAt(rail,"移除",137,160,54,34,Forget,false);
+            foreach(Button b in new[]{add,forget}){b.BackColor=Color.FromArgb(32,84,72);b.ForeColor=Color.White;b.Font=new Font(Font.FontFamily,9);}
+            for(int i=0;i<6;i++){
+                int k=i;
+                var b=nav[i]=ButtonAt(rail,"    "+Sections[i],15,223+49*i+(i==5?17:0),183,42,()=>{tab=k;query.Clear();Filter();},false);
+                b.TextAlign=ContentAlignment.MiddleLeft;b.FlatAppearance.MouseOverBackColor=Color.FromArgb(42,104,88);
+            }
+            var bottom=LabelAt(rail,"TaoDrive   /   0.9",25,622,176,27,10,Color.FromArgb(151,193,178),false);
+            bottom.Anchor=AnchorStyles.Left|AnchorStyles.Bottom;
+            title=LabelAt(this,"全部文件",244,20,332,47,20,Ink,true);
+            subtitle=LabelAt(this,"",247,70,767,26,10,Muted,false);
+            var search=PanelAt(this,716,27,301,38,Color.White);search.Anchor=AnchorStyles.Top|AnchorStyles.Right;
+            LabelAt(search,"搜索",12,1,43,35,10,Muted,false);
+            query.SetBounds(60,8,228,26);query.BorderStyle=BorderStyle.None;search.Controls.Add(query);
+            query.TextChanged+=(s,e)=>Filter();
+            send=ButtonAt(this,"＋ 上传文件",248,115,131,40,ChooseFiles,true);
+            get=ButtonAt(this,"下载到…",390,115,105,40,Download,false);
+            preview=ButtonAt(this,"预览",506,115,80,40,Preview,false);
+            rename=ButtonAt(this,"重命名",597,115,94,40,Rename,false);
+            trash=ButtonAt(this,"移入回收站",702,115,129,40,Change,false);
+            refresh=ButtonAt(this,"刷新",926,115,91,40,RefreshData,false);
+            refresh.Anchor=AnchorStyles.Top|AnchorStyles.Right;
+            grid.SetBounds(248,173,769,384);grid.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Bottom;
+            grid.View=View.Details;grid.FullRowSelect=true;grid.MultiSelect=true;grid.HideSelection=false;grid.BorderStyle=BorderStyle.None;
+            grid.VirtualMode=true;grid.ForeColor=Ink;grid.HeaderStyle=ColumnHeaderStyle.Nonclickable;
+            grid.Columns.Add("文件名",327);grid.Columns.Add("类型",86);grid.Columns.Add("大小",110,HorizontalAlignment.Right);grid.Columns.Add("归档时间",192);
+            grid.SmallImageList=new ImageList{ImageSize=new Size(1,32)};
+            grid.RetrieveVirtualItem+=(s,e)=>{
+                if(e.ItemIndex>=rows.Length){e.Item=new ListViewItem("");return;}
+                Entry f=rows[e.ItemIndex];
+                e.Item=new ListViewItem(new[]{f.Name,Sections[Array.IndexOf(Types,f.Kind)],Bytes(f.Size),Date(tab==5?f.ExpiresAt:f.When)}){
+                    BackColor=e.ItemIndex%2==0?Color.White:Color.FromArgb(249,251,250)};
+            };
+            grid.Resize+=(s,e)=>grid.Columns[0].Width=Math.Max(230,grid.ClientSize.Width-429);
+            grid.SelectedIndexChanged+=(s,e)=>Actions();
+            grid.VirtualItemsSelectionRangeChanged+=(s,e)=>Actions();
+            grid.DoubleClick+=(s,e)=>{if(preview.Enabled)Preview();};
+            grid.KeyDown+=(s,e)=>{if(e.Control&&e.KeyCode==Keys.A&&rows.Length>0){foreach(int i in Enumerable.Range(0,rows.Length))grid.SelectedIndices.Add(i);e.Handled=true;}};
+            Controls.Add(grid);
+            hint=LabelAt(this,"",248,213,769,310,12,Muted,false);hint.TextAlign=ContentAlignment.MiddleCenter;
+            hint.Anchor=grid.Anchor;hint.BackColor=Color.White;hint.BringToFront();
+            selection=LabelAt(this,"",249,563,760,27,9,Muted,false);
+            selection.Anchor=AnchorStyles.Left|AnchorStyles.Bottom|AnchorStyles.Right;
+            var foot=PanelAt(this,248,599,769,58,Color.White);foot.Anchor=AnchorStyles.Left|AnchorStyles.Bottom|AnchorStyles.Right;
+            status=LabelAt(foot,"",14,6,637,39,10,Mint,false);status.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
+            stop=ButtonAt(foot,"停止",672,8,82,35,()=>{if(work!=null)work.Cancel();},false);stop.Anchor=AnchorStyles.Top|AnchorStyles.Right;
+            meter.SetBounds(0,53,769,5);meter.Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Bottom;meter.Maximum=1000;foot.Controls.Add(meter);
+            AllowDrop=true;
+            DragEnter+=(s,e)=>e.Effect=send.Enabled&&e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;
+            DragDrop+=(s,e)=>{
+                if(!send.Enabled)return;
+                string[] paths=e.Data.GetData(DataFormats.FileDrop) as string[];
+                if(paths==null||paths.Length==0||paths.Any(p=>!File.Exists(p))){MessageBox.Show(this,"请直接拖入文件，文件夹暂不支持。");return;}
+                if(MessageBox.Show(this,"将 "+paths.Length+" 个文件上传到「"+api.Account.name+"」？","确认上传",MessageBoxButtons.OKCancel)==DialogResult.OK)Upload(paths);
+            };
+            FormClosing+=(s,e)=>{if(work!=null&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;work.Cancel();status.Text="正在停止任务，请稍后关闭。";}};
+            Filter();
+            Shown+=(s,e)=>{
+                try{accounts.AddRange(Profiles.Load());}
+                catch(Exception x){Notice(x.Message,true);}
+                if(accounts.Count>0)Switch(accounts[0]);
+                else PairDialog();
+            };
+        }
+        static Panel PanelAt(Control p,int x,int y,int w,int h,Color color){
+            var v=new Panel{Bounds=new Rectangle(x,y,w,h),BackColor=color};p.Controls.Add(v);return v;
+        }
+        static Label LabelAt(Control p,string text,int x,int y,int w,int h,int size,Color color,bool bold){
+            var l=new Label{Bounds=new Rectangle(x,y,w,h),Font=new Font("Microsoft YaHei UI",size,bold?FontStyle.Bold:FontStyle.Regular),
+                ForeColor=color,Text=text,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true,UseMnemonic=false};p.Controls.Add(l);return l;
+        }
+        static Button ButtonAt(Control p,string text,int x,int y,int w,int h,Action click,bool primary){
+            var b=new Button{Text=text,Bounds=new Rectangle(x,y,w,h),FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand,
+                BackColor=primary?Mint:Light,ForeColor=primary?Color.White:Mint};
+            b.FlatAppearance.BorderSize=0;b.Click+=(s,e)=>click();p.Controls.Add(b);return b;
+        }
+        static string Date(long ms){
+            try{return new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddMilliseconds(ms).ToLocalTime().ToString("yyyy-MM-dd  HH:mm");}
+            catch(ArgumentOutOfRangeException){return "—";}
+        }
+        static string Bytes(long n){
+            double v=n;int i=0;while(v>=1024&&i<4){i++;v/=1024;}
+            return v.ToString(i==0?"0":"0.##")+" "+new[]{"B","KB","MB","GB","TB"}[i];
+        }
+        void Notice(string msg,bool error=false){status.Text=msg;status.ForeColor=error?Color.Firebrick:Mint;}
+        Entry[] Selected(){return grid.SelectedIndices.Cast<int>().Where(i=>i<rows.Length).Select(i=>rows[i]).ToArray();}
+        void Actions(){
+            bool idle=work==null,connected=idle&&api!=null;
+            stop.Visible=!idle;meter.Visible=!idle;
+            picker.Enabled=add.Enabled=idle;forget.Enabled=refresh.Enabled=connected;
+            query.Enabled=idle;grid.Enabled=idle;
+            foreach(var b in nav)b.Enabled=idle;
+            send.Enabled=connected&&tab!=5;
+            int n=grid.SelectedIndices.Count;
+            bool one=n==1&&grid.SelectedIndices[0]<rows.Length;
+            trash.Text=tab==5?"还原文件":"移入回收站";
+            trash.Enabled=connected&&n>0;
+            get.Enabled=connected&&tab!=5&&n>0;
+            rename.Enabled=connected&&tab!=5&&one;
+            preview.Enabled=connected&&one&&(rows[grid.SelectedIndices[0]].Kind=="photo"||rows[grid.SelectedIndices[0]].Kind=="video");
+            selection.Text=n>0?"已选 "+n+" 项":tab==5?"回收站保留 30 天，过期后无法从这里还原。":"拖入文件即可上传。按住 Ctrl 或 Shift 可多选。";
+        }
+        void Filter(){
+            string q=query.Text.Trim();
+            for(int i=0;i<nav.Length;i++){
+                nav[i].BackColor=tab==i?Color.FromArgb(39,101,85):Forest;
+                nav[i].ForeColor=tab==i?Color.White:Color.FromArgb(194,222,212);
+            }
+            title.Text=Sections[tab];
+            grid.SelectedIndices.Clear();grid.VirtualListSize=0;
+            var all=snapshot==null?new Entry[0]:(tab==5?snapshot.Trash:snapshot.Items);
+            rows=all.Where(x=>(tab==0||tab==5||Types[tab]==x.Kind)&&(q==""||x.Name.IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0||
+                (x.Folders!=null&&x.Folders.Any(f=>f!=null&&f.IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0)))).ToArray();
+            grid.Columns[3].Text=tab==5?"到期时间":"归档时间";grid.VirtualListSize=rows.Length;grid.Invalidate();
+            subtitle.Text=api==null?"在左侧连接你的个人文件库":api.Account.name+"  /  "+rows.Length.ToString("N0")+" 项    ·    "+Bytes(rows.Sum(x=>x.Size));
+            hint.Visible=rows.Length==0;
+            hint.Text=api==null?"点击「连接用户」，粘贴管理中心生成的配对串。":snapshot==null?"等待载入文件列表":q!=""?"没有匹配的名称或目录":tab==5?"回收站为空":"这里还没有文件\r\n\r\n可以拖入文件，或点击上方「上传文件」。";
+            Actions();
+        }
+        void PickAccount(){
+            if(accounts.Count==0){PairDialog();return;}
+            var menu=new ContextMenuStrip{Font=Font};
+            foreach(var account in accounts){
+                var target=account;
+                var item=new ToolStripMenuItem(account.ToString()){Checked=api!=null&&api.Account==account};
+                item.Click+=(s,e)=>Switch(target);menu.Items.Add(item);
+            }
+            menu.Closed+=(s,e)=>BeginInvoke((Action)menu.Dispose);
+            menu.Show(picker,0,picker.Height);
+        }
+        void Switch(Connection c){
+            picker.Text=c==null?"尚未连接":" ▾  "+c.ToString();
+            api=c==null?null:new DriveApi(c);snapshot=null;tab=0;query.Clear();Filter();Notice("");
+            if(api!=null)RefreshData();
+        }
+        void Forget(){
+            if(api==null||work!=null)return;
+            var c=api.Account;
+            if(MessageBox.Show(this,"从这台电脑移除「"+c.name+"」的连接？NAS 文件保留。若要撤销设备，请在服务端用户管理中操作。","移除连接",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            try{Profiles.Remove(c);}catch(Exception e){Notice(e.Message,true);return;}
+            accounts.Remove(c);Switch(accounts.FirstOrDefault());
+        }
+        void PairDialog(){
+            if(work!=null)return;
+            using(var f=new Form{ClientSize=new Size(570,380),Text="连接用户",BackColor=Color.White,Font=Font,ForeColor=Ink,
+                     StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
+                LabelAt(f,"连接到桃夭云盘",27,17,500,47,17,Ink,true);
+                LabelAt(f,"请管理员打开 TaoDesk → 用户管理，选中你的账号并生成配对码。\r\n将配对页面上的完整配对串粘贴到下方，仅使用可信来源的配对串。",30,68,518,55,10,Muted,false);
+                var input=new TextBox{Bounds=new Rectangle(31,135,508,112),Font=new Font("Consolas",10),Multiline=true,MaxLength=8192,ScrollBars=ScrollBars.Vertical};
+                f.Controls.Add(input);
+                var remember=new CheckBox{Bounds=new Rectangle(31,253,512,30),Text="在当前 Windows 用户下记住连接",Checked=true};
+                f.Controls.Add(remember);
+                var error=LabelAt(f,"",30,284,515,28,9,Color.Firebrick,false);
+                var cancel=ButtonAt(f,"取消",320,323,100,38,()=>f.Close(),false);
+                DriveApi result=null;
+                Button ok=ButtonAt(f,"连接",433,323,105,38,()=>{},true);
+                CancellationTokenSource pairing=null;
+                f.FormClosing+=(s,e)=>{if(pairing!=null){e.Cancel=true;pairing.Cancel();}};
+                ok.Click+=async(s,e)=>{
+                    if(pairing!=null)return;
+                    pairing=new CancellationTokenSource();input.Enabled=ok.Enabled=remember.Enabled=false;error.Text="正在验证服务器证书…";error.ForeColor=Mint;
+                    try{
+                        var c=DriveApi.ReadCode(input.Text);
+                        var candidate=new DriveApi(c);
+                        await Task.Run(()=>candidate.Pair(pairing.Token));
+                        result=candidate;
+                        try{if(remember.Checked)Profiles.Save(c);else Profiles.Remove(c);}
+                        catch(Exception ex){MessageBox.Show(f,"已连接，但本地凭据保存失败。"+ex.Message);}
+                    }catch(Exception ex){error.Text=pairing.IsCancellationRequested?"已停止。配对码如已失效，请重新生成。":ex.Message;error.ForeColor=Color.Firebrick;}
+                    finally{pairing.Dispose();pairing=null;input.Enabled=ok.Enabled=remember.Enabled=true;}
+                    if(result!=null)f.Close();
+                };
+                f.AcceptButton=ok;f.CancelButton=cancel;f.ShowDialog(this);
+                if(result==null)return;
+                accounts.RemoveAll(x=>x.Identity==result.Account.Identity);
+                accounts.Add(result.Account);Switch(result.Account);
+            }
+        }
+        async void Run(string label,Func<CancellationToken,string> job,bool reload){
+            if(work!=null||api==null)return;
+            work=new CancellationTokenSource();
+            var ct=work.Token;
+            meter.Value=0;Actions();Notice(label);
+            try{
+                string msg=await Task.Run(()=>job(ct));
+                if(reload){
+                    Notice("正在更新文件列表…");
+                    snapshot=await Task.Run(()=>api.Browse(ct));
+                    Filter();
+                }
+                Notice(msg);
+            }catch(Exception e){
+                if(e is ApiFailure&&(((ApiFailure)e).Code==401||((ApiFailure)e).Code==403)){snapshot=null;Filter();}
+                string info=ct.IsCancellationRequested?"已停止，已完成的文件保留。请刷新查看最新状态。":e.Message;
+                Notice(info,true);
+            }finally{work.Dispose();work=null;Actions();}
+        }
+        void RefreshData(){Run("读取文件列表…",ct=>"已连接  ·  文件列表已刷新",true);}
+        Action<string,long,long> Progress(string name,int index,int count){
+            var active=work;
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            return (stage,n,total)=>{
+                if(watch.ElapsedMilliseconds<150&&n!=total)return;
+                watch.Restart();
+                BeginInvoke((Action)(()=>{
+                    if(active!=work)return;
+                    double part=(double)n/Math.Max(1,total);
+                    double segment=stage=="计算摘要"?part*0.33:stage=="上传"?0.33+part*0.65:part;
+                    meter.Value=Math.Max(0,Math.Min(1000,(int)(1000*(index+segment)/count)));
+                    Notice(stage+"  "+(index+1)+" / "+count+"    "+part.ToString("P0")+"    "+name);
+                }));
+            };
+        }
+        void ChooseFiles(){
+            using(var d=new OpenFileDialog{Title="选择上传的文件",Multiselect=true,CheckFileExists=true,RestoreDirectory=true}){
+                if(d.ShowDialog(this)==DialogResult.OK)Upload(d.FileNames);
+            }
+        }
+        void Upload(string[] paths){
+            Run("准备上传…",ct=>{
+                for(int i=0;i<paths.Length;i++){
+                    ct.ThrowIfCancellationRequested();
+                    api.Upload(paths[i],Progress(Path.GetFileName(paths[i]),i,paths.Length),ct);
+                }
+                return "上传并校验完成  ·  "+paths.Length+" 个文件";
+            },true);
+        }
+        void Download(){
+            var files=Selected();
+            using(var d=new FolderBrowserDialog{Description="选择保存目录。同名文件将自动另存。"}){
+                if(d.ShowDialog(this)!=DialogResult.OK)return;
+                string dir=d.SelectedPath;
+                Run("开始下载…",ct=>{
+                    string last="";
+                    for(int i=0;i<files.Length;i++){
+                        ct.ThrowIfCancellationRequested();
+                        last=api.Download(files[i],dir,Progress(files[i].Name,i,files.Length),ct);
+                    }
+                    return "校验完成  ·  "+(files.Length==1?last:files.Length+" 个文件已保存至 "+dir);
+                },false);
+            }
+        }
+        void Rename(){
+            var row=Selected().Single();
+            using(var f=new Form{Text="重命名",StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(465,132),BackColor=Color.White,Font=Font,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
+                var field=new TextBox{Text=row.Name,Bounds=new Rectangle(23,23,418,30),MaxLength=200};f.Controls.Add(field);
+                f.AcceptButton=ButtonAt(f,"保存",335,72,105,36,()=>{
+                    string s=field.Text.Trim();
+                    if(s==""||s!=DriveApi.SafeName(s)||s.Contains("..")||Encoding.UTF8.GetByteCount(s)>220){MessageBox.Show(f,"文件名过长或包含无效字符。");return;}
+                    f.DialogResult=DialogResult.OK;
+                },true);
+                if(f.ShowDialog(this)!=DialogResult.OK)return;
+                string name=field.Text.Trim();
+                Run("正在改名…",ct=>{api.Rename(row,name,ct);return "已重命名为 "+name;},true);
+            }
+        }
+        void Change(){
+            var files=Selected();bool restore=tab==5;
+            string msg=restore?"将所选 "+files.Length+" 项还原到当前用户库？":"将所选 "+files.Length+" 项移入「"+api.Account.name+"」的回收站？同一原件所在的所有分类都会受影响，保留 30 天。";
+            if(MessageBox.Show(this,msg,trash.Text,MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            Run("正在处理…",ct=>{api.Change(files,restore,ct);return (restore?"已还原 ":"已移入回收站 ")+files.Length+" 项";},true);
+        }
+        void Preview(){
+            var row=Selected().Single();
+            Run("读取预览…",ct=>{
+                byte[] data=api.Preview(row,ct);
+                Invoke((Action)(()=>{
+                    using(var ms=new MemoryStream(data))
+                    using(var picture=Image.FromStream(ms,false,true))
+                    using(var f=new Form{ClientSize=new Size(640,500),Text=row.Name+"  ·  缩略预览",StartPosition=FormStartPosition.CenterParent,BackColor=Forest}){
+                        f.Controls.Add(new PictureBox{Image=picture,Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom});f.ShowDialog(this);
+                    }
+                }));
+                return "预览完成";
+            },false);
+        }
+        [STAThread] public static void Main(){
+            ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+            ServicePointManager.Expect100Continue=false;
+            Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new ClientWindow());
+        }
+    }
+}
