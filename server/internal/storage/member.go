@@ -30,6 +30,9 @@ func (m *Manager) Member(id string, restore bool, freeze func(bool)) (string, er
 	if e != nil {
 		return "", e
 	}
+	if h := m.Health(); !restore && (h.At == 0 || h.TargetRisk) {
+		return "", fmt.Errorf("备份盘故障或检测中")
+	}
 	v, repo, e := dest(c, all)
 	if e != nil {
 		return "", e
@@ -80,5 +83,6 @@ func (m *Manager) Member(id string, restore bool, freeze func(bool)) (string, er
 	if e = work.saveSnapshot(s, v, objects, versions, userRoot); e != nil {
 		return "", e
 	}
+	m.health.lastMember.Store(id, time.Now().UnixMilli())
 	return fmt.Sprintf("备份成功，共 %d 个原件，新增 %d 个。%s · %s", len(s.items), work.stats.Done, work.stats.Note, dir), nil
 }

@@ -60,6 +60,7 @@ func (d *Drive) begin(server *http.Server) {
 	}
 	m.weekly.Store(!missing(weekly))
 	d.applyPolicy()
+	go d.autoReview()
 	go d.warmup()
 	go d.cleanStreams()
 	go func() {
@@ -72,7 +73,7 @@ func (d *Drive) begin(server *http.Server) {
 	}()
 	go func() {
 		for {
-			if m.weekly.Load() && d.due("auditHour") {
+			if h := d.storage.Health(); m.weekly.Load() && h.At != 0 && !h.Risk && d.due("auditHour") {
 				st, e := os.Stat(report)
 				if e != nil || time.Since(st.ModTime()) >= 168*time.Hour {
 					d.inspectFiles()
@@ -91,7 +92,7 @@ func (d *Drive) begin(server *http.Server) {
 			if i%12 == 0 {
 				disks = d.storage.Dashboard()
 			}
-			if e := enc.Encode(map[string]any{"Accounts": d.users.snapshot(), "Port": d.port, "Devices": d.members(), "Rx": m.rx.Load(), "Tx": m.tx.Load(), "Files": m.count.Load(), "Bytes": m.size.Load(), "Covers": m.created.Load(), "Weekly": m.weekly.Load(), "Checking": m.busy.Load(), "Audit": m.audit.Load(), "Alert": m.alert.Load(), "Storage": disks, "Busy": d.storage.Active(), "Encoder": d.encoder() != ""}); e != nil {
+			if e := enc.Encode(map[string]any{"DiskHealth": d.storage.Health(), "Accounts": d.users.snapshot(), "Port": d.port, "Devices": d.members(), "Rx": m.rx.Load(), "Tx": m.tx.Load(), "Files": m.count.Load(), "Bytes": m.size.Load(), "Covers": m.created.Load(), "Weekly": m.weekly.Load(), "Checking": m.busy.Load(), "Audit": m.audit.Load(), "Alert": m.alert.Load(), "Storage": disks, "Busy": d.storage.Active(), "Encoder": d.encoder() != ""}); e != nil {
 				return
 			}
 			time.Sleep(time.Second)

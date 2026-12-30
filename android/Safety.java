@@ -40,34 +40,69 @@ final class Safety {
         long age=System.currentTimeMillis()-checkedAt.getOrDefault(id,0L);
         return age>=0&&age<ReplicaClient.DAY?state.get(id):null;
     }
+    JSONObject health;
+    TextView diskText,release;
+    boolean risk(){return health!=null&&health.optBoolean("Risk");}
+    boolean allowed(){return health!=null&&health.optBoolean("Allowed")&&!risk()&&a.online;}
+    boolean abnormal(String id){
+        String v=state.get(id);return "error".equals(v)||"original_error".equals(v)||"backup_error".equals(v);
+    }
     String code(Main.Cloud f,Library.Doc d){
         String id=f==null?local.get(d.uri.toString()):f.id;
         if(d!=null&&Transfers.uploading.contains(d.uri.toString()))return "上传中";
         if(id==null)return "本机待核对";
-        String s=recent(id);
-        if("error".equals(s)||"absent".equals(s))return "异常";
         if(f==null&&!a.liveIds.contains(id))return "本机";
-        String label="safe".equals(s)?"双份已验":"single".equals(s)?"仅主盘":"unavailable".equals(s)?"备份待确认":"待核验";
-        return (f!=null&&!copies.containsKey(id)?"☁ ":"")+label;
+        if(job!=null&&id.equals(job.optString("Repairing")))return "正在修复";
+        if(job!=null&&id.equals(job.optString("Current")))return "正在核验";
+        String s=state.get(id);
+        if("original_error".equals(s))return "原件异常";
+        if("backup_error".equals(s))return "备份异常";
+        if("error".equals(s))return "核验异常";
+        if("single".equals(s))return "仅主盘";
+        if("unavailable".equals(s))return "备份待确认";
+        if("safe".equals(s)){
+            if(recent(id)==null||risk()||!a.online||health==null||(a.link!=null&&a.link.member.isEmpty()&&!allowed()))return "已验待复查";
+            return (f!=null&&!copies.containsKey(id)?"☁ ":"")+"双份已验";
+        }
+        return risk()?"硬盘风险":"running".equals(status())?"等待核验":"待核验";
     }
     void badge(TextView view,Main.Cloud f,Library.Doc doc,boolean grid){
         if(a.selecting||a.inTrash){view.setVisibility(View.GONE);return;}
-        String code=code(f,doc);int color=code.endsWith("双份已验")?0xff13805b:code.equals("异常")?0xffbd3935:
-            code.equals("上传中")?0xff227cc3:code.contains("待核验")||code.contains("仅主盘")?0xffad6708:0xff607477;
-        String compact=code.endsWith("双份已验")?"双份":code.endsWith("仅主盘")?"单份":code.contains("待确认")?"离线":code.contains("待核验")?"待验":code.contains("本机")?"本机":code;
-        view.setText(grid?(a.columns()>=4?compact:code):code.startsWith("☁")?"☁":code.equals("异常")?"!":"●");
+        String code=code(f,doc);
+        int color=code.endsWith("双份已验")?0xff13805b:code.contains("异常")?0xffbd3935:
+            code.equals("硬盘风险")?0xff342c33:code.contains("修复")?0xff7240ac:
+            code.equals("上传中")||code.equals("正在核验")?0xff227cc3:
+            code.contains("复查")?0xffb45807:code.contains("待核验")||code.contains("仅主盘")?0xff97710c:0xff607477;
+        String compact=code.endsWith("双份已验")?"双份":code.equals("仅主盘")?"单份":code.contains("待确认")?"离线":
+            code.contains("复查")?"待复查":code.contains("待核验")?"待验":code.contains("本机")?"本机":code.equals("正在核验")?"核验中":code.equals("正在修复")?"修复中":code;
+        view.setText(grid?(a.columns()>=4?compact:code):code.startsWith("☁")?"☁":code.contains("异常")?"!":"●");
         view.setContentDescription(code);view.setTextColor(android.graphics.Color.WHITE);view.setBackground(a.bg(color,6));view.setVisibility(View.VISIBLE);
+    }
+    void refreshHealth(){
+        if(diskText==null)return;
+        StringBuilder s=new StringBuilder();
+        if(health!=null){
+            for(String k:new String[]{"Main","Target","Warning"}){
+                String v=health.optString(k);
+                if(!v.isEmpty()){if(s.length()>0)s.append('\n');s.append(v);}
+            }
+        }
+        diskText.setText(s);diskText.setVisibility(s.length()>0?View.VISIBLE:View.GONE);
+        diskText.setTextColor(risk()?DriveUi.RED:DriveUi.MUTED);
+        if(release!=null){release.setEnabled(allowed());release.setAlpha(allowed()?1:.43f);}
     }
     void panel(LinearLayout parent){
         LinearLayout box=a.card(parent);a.pad(box,14,10);
         boolean owner=a.link!=null&&a.link.member.isEmpty();
         a.bold(box,owner?"文件安全 · 智能释放空间":"个人库 · 副本检查",16,DriveUi.INK);a.gap(box,6);
+        diskText=a.bold(box,"",13,DriveUi.MUTED);a.pad(diskText,0,5);
         line=a.txt(box,report,13,DriveUi.MUTED);if(a.busy)a.report=a.txt(box,a.status,12,DriveUi.GREEN);a.gap(box,4);
         LinearLayout line=a.row(box);
         button=a.action(line,caption(),v->inspect());a.weight(button);
-        if(owner)a.weight(a.action(line,"释放空间",v->choose()));
+        if(owner){release=a.action(line,"释放空间",v->choose());a.weight(release);}
+        refreshHealth();
         a.action(line,"说明",v->new AlertDialog.Builder(a).setTitle("文件安全状态")
-            .setMessage("灰色 · 本机未确认归档\n蓝色 · 正在上传\n黄色 · 仅主盘或尚未核验\n备份待确认 · 备份盘或索引不可读\n绿色 · 最近 24 小时内双份校验通过\n红色 · 文件异常\n☁ · 没有匹配到可访问的手机原件\n\n状态是上次检查的记录。"+(owner?"释放前必须联网复查三份内容，只能经系统确认移入手机回收站。":"个人库可在 NAS 管理中心手动独立备份，手机端不支持清理原件。")).setPositiveButton("知道了",null).show());
+            .setMessage("灰色 · 本机未确认归档\n蓝色 · 正在上传\n黄色 · 仅主盘或尚未核验\n备份待确认 · 备份盘或索引不可读\n绿色 · 最近 24 小时内双份校验通过\n橙色 · 已验待复查，保留上轮结果\n紫色 · 正在修复备份\n红色 · 原件、备份或旧版核验异常\n硬盘风险 · 暂停自动检查与清理\n☁ · 没有匹配到可访问的手机原件\n\n状态是上次检查的记录。"+(owner?"释放前必须联网复查三份内容，只能经系统确认移入手机回收站。":"个人库可在 NAS 管理中心手动独立备份，手机端不支持清理原件。")).setPositiveButton("知道了",null).show());
     }
     static JSONObject check(Link nas,List<String> ids,boolean fresh)throws Exception{
         return new JSONObject(new String(nas.request("/safety"+(fresh?"?fresh=1":""),new JSONArray(ids).toString().getBytes("UTF-8"),0,0),"UTF-8"));
@@ -111,13 +146,14 @@ final class Safety {
         fetching=false;
         if(!a.live()||a.link!=nas)return;
         long delay=30000;
-        if(msg!=null){report=msg;delay=15000;}
+        if(msg!=null){if(!risk())health=null;refreshHealth();a.refreshBadges();report=msg;delay=15000;}
         else if(!p.warning.isEmpty()){a.toast(p.warning);delay=200;}
         else{
             job=p.summary;
-            if(p.reset){state.clear();checkedAt.clear();}
+            health=job.optJSONObject("DiskHealth");
+            if(p.reset&&job.optString("Run").isEmpty()){state.clear();checkedAt.clear();}
             state.putAll(p.states);checkedAt.putAll(p.times);
-            if(p.reset||!p.states.isEmpty())a.refreshBadges();
+            a.refreshBadges();refreshHealth();
             report=ReplicaClient.describe(job);
             if(p.more){report+="\n正在更新标识 "+job.optInt("Next")+" / "+job.optInt("Done");delay=60;}
             else if("running".equals(status()))delay=a.page==0?3000:6000;
@@ -134,11 +170,12 @@ final class Safety {
     }
     void inspect(){
         if(a.link==null)return;
+        if(risk()&&!"running".equals(status())){a.toast(health.optString("Warning"));return;}
         if(job==null){openWhenReady=true;watch();if(line!=null)line.setText("正在获取 NAS 检查状态…");return;}
         String run=job.optString("Run");
         boolean running="running".equals(status()),paused="paused".equals(status()),failed="failed".equals(status());
         AlertDialog.Builder b=new AlertDialog.Builder(a).setTitle("NAS 副本检查")
-            .setMessage(report+"\n\n只读检查当前用户的归档与最新备份，跳过回收站。可关闭手机，传输和播放优先。增量检查复用 24 小时内未变动的结果，全量检查重新读取所有文件。")
+            .setMessage(report+"\n\n每日及备份后自动核验。仅在健康盘上用已验证原件重建异常备份，保留旧副本，跳过回收站。可关闭手机，传输和播放优先。增量检查复用 24 小时内未变动的结果，全量检查重新读取所有文件。")
             .setNegativeButton("关闭",null);
         if(running||paused){
             b.setPositiveButton(running?"暂停":"继续",(d,i)->sync(running?"pause":"resume",run))
@@ -167,6 +204,7 @@ final class Safety {
         return result;
     }
     void choose(){
+        if(!allowed()){a.toast("硬盘状态未通过，已禁止清理");return;}
         if(a.link==null||!a.link.member.isEmpty()){a.toast("当前空间不能释放手机原件");return;}
         if(Build.VERSION.SDK_INT<30){a.toast("需 Android 11 或以上才能使用系统回收站");return;}
         if(a.busy||!a.online||a.lib==null){a.toast("请先连接 NAS，等待手机媒体读取完成");return;}
@@ -186,6 +224,7 @@ final class Safety {
         });
     }
     void recheck(List<Library.Doc> files){
+        if(!allowed()){a.toast("无法确认磁盘健康，已保留手机原件");return;}
         if(a.link==null||!a.link.member.isEmpty()){a.toast("当前不能释放手机原件");return;}
         Link nas=a.link;Map<String,String> known=matches();
         a.perform("重新校验手机及两盘原件…",()->{
@@ -209,7 +248,7 @@ final class Safety {
                   .setMessage("三份内容均已核对。NAS 文件保留。若仍在使用其他双向同步应用，请先确认删除不会传播。")
                   .setNegativeButton("保留",null).setPositiveButton("继续系统确认",(d,w)->{
                     try{
-                        if(a.link!=nas||!nas.current()||!nas.member.isEmpty()||!a.live()||!a.visible){a.toast("空间已变化，已停止清理");return;}
+                        if(!allowed()||a.link!=nas||!nas.current()||!nas.member.isEmpty()||!a.live()||!a.visible){a.toast("空间已变化，已停止清理");return;}
                         a.startIntentSenderForResult(confirm.getIntentSender(),4,null,0,0,0);}
                     catch(Exception e){a.toast("系统未允许操作");}
                   }).show();

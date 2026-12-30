@@ -31,7 +31,7 @@ final class Extras {
             Privacy.prefs(a).edit().putInt("theme",i).apply();a.recreate();
         }).show());
         int version=Spaces.db(a).getInt("new."+a.link.pin,0);
-        a.info(group,DriveUi.REFRESH,"检查更新",version>13?"有新版 · "+version:"从配对 NAS 的 Updates 目录检查",v->Spaces.update(a));
+        a.info(group,DriveUi.REFRESH,"检查更新",version>14?"有新版 · "+version:"从配对 NAS 的 Updates 目录检查",v->Spaces.update(a));
         a.gap(p,12);
     }
     boolean matches(Main.Cloud f){
@@ -44,7 +44,7 @@ final class Extras {
         case 5:return f.kind==Groups.PHOTO&&(name.contains("camera")||name.contains("相机")||name.contains("dcim"));
         case 6:return !f.place.isEmpty();
         case 7:return f.size>=100L*1024*1024;
-        case 8:return "error".equals(a.safety.recent(f.id));
+        case 8:return a.safety.abnormal(f.id);
         case 9:return people().getStringSet(person,Collections.emptySet()).contains(f.id);
         }
         return true;

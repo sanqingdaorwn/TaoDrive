@@ -108,6 +108,10 @@ partial class Desk:Form {
             check.ForeColor=alert?Color.Firebrick:caution?Color.DarkGoldenrod:Ink;
             syncing=true;weekly.Checked=S(d,"Weekly")=="True";syncing=false;
             string warn=(S(s,"Warning")+" "+S(d,"Alert")).Trim();
+            var health=Map(d,"DiskHealth");
+            if(S(health,"Risk")=="True")warn=(S(health,"TargetRisk")=="True"?"备份盘故障，已阻止新备份 · "+S(health,"Target"):"存储盘风险 · "+S(health,"Main"));
+            notice.ForeColor=S(health,"Risk")=="True"?Color.Firebrick:Grey;
+            notice.AccessibleDescription=warn;
             foreach(var drive in new[]{main,dest})if(N(drive,"Size")>0&&N(drive,"Free")<N(drive,"Size")*.05)warn+="  "+S(drive,"Letter")+": 可用空间低于 5%";
             if(S(job,"Stage")=="未完成")warn+="  "+S(job,"Note");
             if(alert)warn+="  请查看核验报告";
@@ -134,7 +138,7 @@ partial class Desk:Form {
     }
     const string runKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     Desk(bool silent){
-        Text="桃夭云盘 0.9.4  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
+        Text="桃夭云盘 0.9.5  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
         StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
         ClientSize=new Size(890,696);FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
         TextAt(this,"桃夭云盘",26,13,210,43,20,Ink,true);state=TextAt(this,"正在启动…",200,19,170,35,10,Green,true);

@@ -83,6 +83,22 @@ func (d *Drive) backupFinding(rep *integrityReport, x storage.ObjectIssue) {
 }
 
 func (d *Drive) inspectFiles() {
+	if h := d.storage.Health(); h.At == 0 || h.Risk {
+		log.Print("已暂停核验 ", h.Warning)
+		return
+	}
+	j := &d.check
+	j.mu.Lock()
+	if j.active || j.auditing {
+		j.mu.Unlock()
+		log.Print("副本检查正在运行")
+		return
+	}
+	j.auditing = true
+	j.mu.Unlock()
+	defer func() { j.mu.Lock(); j.auditing = false; j.mu.Unlock() }()
+	started := time.Now().UnixMilli()
+	live := map[string]storage.ReviewRow{}
 	m := &d.stats
 	if !m.busy.CompareAndSwap(false, true) {
 		return
@@ -110,6 +126,9 @@ func (d *Drive) inspectFiles() {
 					d.bins.RLock()
 					if missing(filepath.Join(root, key+".data")) && !missing(filepath.Join(root, f.Name())) {
 						rep.faults.add(label + "索引缺少原件 · " + key)
+						if dir == "Archive" {
+							live[key] = storage.ReviewRow{ID: key, State: "original_error", At: time.Now().UnixMilli()}
+						}
 					}
 					d.bins.RUnlock()
 				}
@@ -144,12 +163,22 @@ func (d *Drive) inspectFiles() {
 			case !marked:
 				problem = "回收时间记录异常"
 			default:
-				sum := digest(pool.Path(path + ".data"))
+				if d.storage.Health().Risk {
+					return
+				}
+				sum := storage.AuditDigest(pool.Path(path + ".data"))
 				if sum == "" {
 					problem = "无法完整读取原件"
 				} else if sum != id {
 					problem = "原件 SHA-256 不一致"
 				}
+			}
+			if dir == "Archive" {
+				state := "single"
+				if problem != "" {
+					state = "original_error"
+				}
+				live[id] = storage.ReviewRow{ID: id, State: state, At: time.Now().UnixMilli()}
 			}
 			if problem != "" {
 				d.bins.RLock()
@@ -163,9 +192,50 @@ func (d *Drive) inspectFiles() {
 	if rep.liveCount+rep.trashCount == 0 {
 		rep.faults.add("未发现原件，请检查服务目录和存储盘")
 	}
+	var issues []storage.ObjectIssue
 	result, err := d.storage.CheckObjects(func(i int) {
 		m.audit.Store(fmt.Sprintf("备份盘核验 · 已查 %d 个", i))
-	}, func(x storage.ObjectIssue) { d.backupFinding(&rep, x) })
+	}, func(x storage.ObjectIssue) { issues = append(issues, x) })
+	for id, row := range live {
+		if row.State == "original_error" {
+			continue
+		}
+		if _, e := os.Stat(filepath.Join(d.root, "Archive", id+".json")); os.IsNotExist(e) {
+			delete(live, id)
+			continue
+		}
+		if err != nil {
+			row.State = "unavailable"
+		}
+		if ok, found := result.Current[id]; found {
+			if ok {
+				row.State = "safe"
+			} else {
+				row.State = "backup_error"
+			}
+		}
+		live[id] = row
+	}
+	var repaired []string
+	var src *storage.Review
+	for _, issue := range issues {
+		if row, ok := live[issue.ID]; ok && row.State == "backup_error" && err == nil && d.storage.Health().Allowed && !strings.Contains(issue.Reason, "读取中断") {
+			if src == nil {
+				src = d.storage.Review("")
+				src.Repairing = func(id string) { j.mu.Lock(); j.state.Repairing = id; j.mu.Unlock() }
+			}
+			m.audit.Store("复核异常副本并尝试修复")
+			fixed, _ := src.Check(d.root, issue.ID, storage.ReviewRow{}, make([]byte, 512<<10), func() bool { yieldDisk(); return !closing.Load() && !d.storage.Health().Risk })
+			live[issue.ID] = fixed
+			if fixed.State == "safe" {
+				if fixed.Repaired {
+					repaired = append(repaired, issue.ID)
+				}
+				continue
+			}
+		}
+		d.backupFinding(&rep, issue)
+	}
 	if err != nil {
 		rep.faults.add("备份盘未完成核验 · " + err.Error())
 	}
@@ -180,6 +250,24 @@ func (d *Drive) inspectFiles() {
 	} else {
 		fmt.Fprintf(&out, "备份快照 %s · 检查 %d 个对象 · 重读成功 %d 个\r\n", result.Version, result.Checked, result.Recovered)
 		out.WriteString("核对最新快照所需文件及 Objects 目录内的现存对象，不含已整理到 Retired 的资料和独立用户库。\r\n")
+	}
+	for _, id := range repaired {
+		fmt.Fprintf(&out, "已重建并复核备份 %s\r\n", id)
+	}
+	j.mu.Lock()
+	publish := j.state.Status != "paused" && len(live) > 0 && err == nil
+	if publish {
+		shared := checkFile{checkInfo: checkInfo{Run: token(), Status: "done", Started: started, Finished: now.UnixMilli(), Full: true, Total: len(live), Note: "管理中心完整性核验 · 归档明细"}}
+		for _, row := range live {
+			shared.appendRow(row, false)
+		}
+		j.state = shared
+	}
+	j.mu.Unlock()
+	if publish {
+		if e := j.save(); e != nil {
+			log.Print("保存共享核验结果失败 ", e)
+		}
 	}
 	rep.faults.appendTo(&out, "需处理的异常")
 	rep.bin.appendTo(&out, "回收站备份提醒")

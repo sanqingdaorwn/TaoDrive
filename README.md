@@ -2,7 +2,7 @@
 
 通过局域网或可达的公网 IPv6，在 Windows NAS 与 Android 手机之间直接传输文件。无需中继服务。
 
-**当前源码版本 0.9.4**　[下载服务端和客户端](https://github.com/sanqingdaorwn/TaoDrive/releases/tag/v0.9.4)　[全部发行版](https://github.com/sanqingdaorwn/TaoDrive/releases)
+**当前源码版本 0.9.5**　[下载服务端和客户端](https://github.com/sanqingdaorwn/TaoDrive/releases/tag/v0.9.5)　[全部发行版](https://github.com/sanqingdaorwn/TaoDrive/releases)
 
 ## 开始使用
 
@@ -14,6 +14,7 @@
 
 | 版本 | 变更 |
 | --- | --- |
+| [0.9.5](https://github.com/sanqingdaorwn/TaoDrive/releases/tag/v0.9.5) | 自动检查与硬盘保护 |
 | [0.9.4](https://github.com/sanqingdaorwn/TaoDrive/releases/tag/v0.9.4) | 手机分渠道更新 |
 | [0.9.3](https://github.com/sanqingdaorwn/TaoDrive/releases/tag/v0.9.3) | NAS 后台副本检查 |
 | [0.9.2](https://github.com/sanqingdaorwn/TaoDrive/releases/tag/v0.9.2) | Windows 服务端修复 |

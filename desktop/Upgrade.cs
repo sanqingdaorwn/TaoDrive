@@ -10,7 +10,7 @@ partial class Desk{
         string[] programs={"TaoDesk.exe","TaoDrive.exe"};
         if(args.Length==2&&args[0]=="--replace"){
             int number;
-            if(!Int32.TryParse(args[1],out number)||number<=13||!File.Exists(Path.Combine(here,"Rollback.marker")))return true;
+            if(!Int32.TryParse(args[1],out number)||number<=14||!File.Exists(Path.Combine(here,"Rollback.marker")))return true;
             var parent=Directory.GetParent(here.TrimEnd('\\'));
             if(parent==null)return true;
             string root=parent.FullName,source=Path.Combine(root,"Updates",number.ToString());
@@ -32,7 +32,7 @@ partial class Desk{
         try{
             var dir=Path.Combine(here,"Updates");
             if(!Directory.Exists(dir))return false;
-            int highest=13,ver;
+            int highest=14,ver;
             if(File.Exists(Path.Combine(here,"Applied.txt"))&&Int32.TryParse(File.ReadAllText(Path.Combine(here,"Applied.txt")),out ver))highest=Math.Max(highest,ver);
             string next=null;
             foreach(var path in Directory.GetDirectories(dir)){

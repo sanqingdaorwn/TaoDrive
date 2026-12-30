@@ -17,6 +17,7 @@ type ObjectIssue struct {
 }
 
 type ScrubResult struct {
+	Current            map[string]bool
 	Enabled            bool
 	Version            string
 	Checked, Recovered int
@@ -24,6 +25,16 @@ type ScrubResult struct {
 
 // Return a stable diagnosis. Retry an interrupted read or a changing object
 // once, but do not repeatedly hammer a disk that reports a bad checksum.
+var YieldToForeground func()
+
+type scanReader struct{ io.Reader }
+
+func (r scanReader) Read(b []byte) (int, error) {
+	if YieldToForeground != nil {
+		YieldToForeground()
+	}
+	return r.Reader.Read(b)
+}
 func inspectObject(path, id string, size int64) (string, bool) {
 	st, err := regular(path)
 	if os.IsNotExist(err) {
@@ -41,7 +52,7 @@ func inspectObject(path, id string, size int64) (string, bool) {
 	}
 	defer f.Close()
 	h := sha256.New()
-	n, err := io.Copy(h, f)
+	n, err := io.CopyBuffer(h, scanReader{f}, make([]byte, 512<<10))
 	if err != nil {
 		return "读取中断 · " + err.Error(), true
 	}
@@ -105,6 +116,7 @@ func (m *Manager) CheckObjects(progress func(int), report func(ObjectIssue)) (re
 	if e != nil {
 		return result, e
 	}
+	result.Current = make(map[string]bool)
 	check := func(id string) {
 		item, latest := snap.items[id]
 		result.Checked++
@@ -118,6 +130,12 @@ func (m *Manager) CheckObjects(progress func(int), report func(ObjectIssue)) (re
 				result.Recovered++
 			}
 		}
+		if latest && snap.base(id) == "Archive/"+id {
+			result.Current[id] = reason == ""
+		}
+		if strings.Contains(strings.ToLower(reason), "cyclic redundancy") || strings.Contains(reason, "循环冗余") {
+			m.fault(c.Serial)
+		}
 		if reason != "" {
 			report(ObjectIssue{ID: id, Name: item.Name, Reason: reason, InLatest: latest, InTrash: latest && snap.base(id) == "Trash/"+id})
 		}
@@ -128,6 +146,9 @@ func (m *Manager) CheckObjects(progress func(int), report func(ObjectIssue)) (re
 	for _, row := range rows {
 		id, ok := strings.CutSuffix(row.Name(), ".data")
 		if ok && fileID.MatchString(id) {
+			if m.Health().Risk {
+				return result, fmt.Errorf("已检测到硬盘风险，终止读取")
+			}
 			check(id)
 		}
 	}
@@ -136,4 +157,17 @@ func (m *Manager) CheckObjects(progress func(int), report func(ObjectIssue)) (re
 		check(id)
 	}
 	return result, nil
+}
+
+func AuditDigest(path string) string {
+	f, e := os.Open(path)
+	if e != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, e = io.CopyBuffer(h, scanReader{f}, make([]byte, 512<<10)); e != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
 }

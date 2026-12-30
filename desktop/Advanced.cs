@@ -109,6 +109,11 @@ partial class Desk {
         p.Controls.Add(list);
         Action refresh=()=>{
             var rows=new List<string>();
+            var health=Map(latest,"DiskHealth");
+            rows.Add("  主存储    "+S(health,"Main"));
+            rows.Add("  备份盘    "+S(health,"Target"));
+            rows.Add("  "+(S(health,"Warning")==""?"每日自动核验 · 备份后复核 · 仅健康盘可自动修复":S(health,"Warning")));
+            rows.Add("");
             foreach(object item in Rows(Map(latest,"Accounts"),"Users")){
                 var user=item as Dictionary<string,object>;
                 if(user==null)continue;
@@ -116,6 +121,7 @@ partial class Desk {
                 string status=S(job,"Status"),caption=status=="running"?"检查中":status=="done"?"完成":status=="paused"?"已暂停":status=="failed"?"中断":status=="cancelled"?"已取消":"尚未检查";
                 rows.Add("  "+S(user,"Name")+"    "+caption+"    "+N(job,"Done")+" / "+N(job,"Total")+"    复用 "+N(job,"Reused"));
                 rows.Add("  双份已验 "+N(job,"Safe")+"    仅主盘 "+N(job,"Single")+"    无法核实 "+N(job,"Unavailable")+"    异常 "+N(job,"Failed")+"    跳过 "+N(job,"Skipped"));
+                rows.Add("  原件异常 "+N(job,"OriginalErrors")+"    备份异常 "+N(job,"BackupErrors")+"    已修复 "+N(job,"Repaired")+(S(job,"Repairing")!=""?"    正在修复":""));
                 if(S(job,"Note")!="")rows.Add("  "+S(job,"Note"));
                 rows.Add("");
             }

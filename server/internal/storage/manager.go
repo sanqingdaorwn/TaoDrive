@@ -31,6 +31,8 @@ type history struct {
 	LastCount     int
 }
 type Manager struct {
+	health     monitorState
+	wakeHealth chan struct{}
 	sync.Mutex
 	ops             sync.Mutex
 	checkingObjects bool // protected by ops, prevents relocating objects during a scrub
@@ -77,6 +79,8 @@ func Start(dir string, lock func(bool)) *Manager {
 	} else if _, e := os.Stat(configPath); !os.IsNotExist(e) {
 		m.warning = "读取备份配置失败，请核对后重新选盘"
 	}
+	m.wakeHealth = make(chan struct{}, 1)
+	go m.watchHealth()
 	go m.ticker()
 	return m
 }
@@ -118,6 +122,9 @@ func (m *Manager) ticker() {
 	t := time.NewTicker(15 * time.Second)
 	defer t.Stop()
 	for now := range t.C {
+		if h := m.Health(); h.At == 0 || h.TargetRisk {
+			continue
+		}
 		m.Lock()
 		due := m.log.Next > 0 && now.UnixMilli() >= m.log.Next && !m.stats.Running
 		m.Unlock()
@@ -224,6 +231,9 @@ func (m *Manager) run(c config, q command) error {
 		return e
 	}
 	if q.Action != "restore" {
+		if h := m.Health(); h.At == 0 || h.TargetRisk {
+			return fmt.Errorf("备份盘故障或正在检测，请更换或核对硬盘")
+		}
 		return m.backup(c, all)
 	}
 	versions, objects, e := repoPaths(c, all)
@@ -260,11 +270,12 @@ func (m *Manager) volumes(force bool) ([]volume, error) {
 	return all, e
 }
 func (m *Manager) status(force bool) map[string]any {
+	health := m.Health()
 	all, e := m.volumes(force)
 	m.Lock()
 	defer m.Unlock()
 	c := m.settings
-	out := map[string]any{"Letter": c.Letter, "Serial": c.Serial, "Hours": c.Hours, "Clock": c.Clock, "Task": m.stats, "Log": m.log, "Warning": m.warning}
+	out := map[string]any{"DiskHealth": health, "Letter": c.Letter, "Serial": c.Serial, "Hours": c.Hours, "Clock": c.Clock, "Task": m.stats, "Log": m.log, "Warning": m.warning}
 	if e != nil {
 		out["Warning"] = e.Error()
 		return out
@@ -298,6 +309,9 @@ func (m *Manager) status(force bool) map[string]any {
 		} else if e != nil {
 			out["Warning"] = e.Error()
 		}
+	}
+	if health.Warning != "" {
+		out["Warning"] = health.Warning + " " + m.warning
 	}
 	return out
 }
@@ -373,6 +387,10 @@ func (m *Manager) act(q command) error {
 			m.stats = task{}
 		}
 		m.settings = c
+		select {
+		case m.wakeHealth <- struct{}{}:
+		default:
+		}
 		m.warning = ""
 		m.reschedule()
 		m.saveLog()

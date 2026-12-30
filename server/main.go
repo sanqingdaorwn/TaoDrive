@@ -164,7 +164,7 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			d.page(w, r)
 			return
 		case "/addresses":
-			send(w, map[string]any{"hosts": addresses(d.port), "version": 13})
+			send(w, map[string]any{"hosts": addresses(d.port), "version": 14})
 			return
 		case "/updates":
 			d.updates(w, r)
@@ -469,6 +469,7 @@ func main() {
 			d.upload.Unlock()
 		}
 	})
+	storage.YieldToForeground = yieldDisk
 	d.initCheck(d.storage)
 	d.users = newAccounts(d, hash(k.Certificate[0]), local)
 	check(d.users.invite("owner"))

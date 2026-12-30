@@ -64,6 +64,9 @@ func (m *Manager) Safety(ids []string, fresh bool) map[string]string {
 	cfg := m.settings
 	m.Unlock()
 	res := map[string]string{}
+	if fresh && !m.Health().Allowed {
+		return res
+	}
 	all, e := m.volumes(fresh)
 	versions, objects, err := repoPaths(cfg, all)
 	var s snapshot
@@ -108,6 +111,9 @@ func (m *Manager) Safety(ids []string, fresh bool) map[string]string {
 			res[id] = "absent"
 			continue
 		}
+		if fresh && !m.Health().Allowed {
+			return map[string]string{}
+		}
 		res[id] = "safe"
 	}
 	return res
@@ -115,6 +121,9 @@ func (m *Manager) Safety(ids []string, fresh bool) map[string]string {
 
 // Retain an independent recovery window. No backup object is unlinked automatically.
 func (m *Manager) Rotate(keep int) error {
+	if h := m.Health(); h.At == 0 || h.TargetRisk {
+		return fmt.Errorf("硬盘风险或正在检测，暂停备份盘维护")
+	}
 	if keep < 1 || keep > 9999 {
 		return fmt.Errorf("保留版本数无效")
 	}
@@ -185,6 +194,9 @@ func (m *Manager) Rotate(keep int) error {
 	return nil
 }
 func (m *Manager) Protect() error {
+	if h := m.Health(); h.At == 0 || h.TargetRisk {
+		return fmt.Errorf("硬盘风险或正在检测，暂停备份盘维护")
+	}
 	m.Lock()
 	c := m.settings
 	m.Unlock()
@@ -218,6 +230,9 @@ func (m *Manager) Protect() error {
 }
 
 func (m *Manager) UndoRotate() error {
+	if h := m.Health(); h.At == 0 || h.TargetRisk {
+		return fmt.Errorf("硬盘风险或正在检测，暂停备份盘维护")
+	}
 	m.ops.Lock()
 	defer m.ops.Unlock()
 	if m.checkingObjects {

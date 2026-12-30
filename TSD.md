@@ -1,13 +1,19 @@
-﻿# 桃夭云盘 0.9.4 · 技术交接与文件索引
+﻿# 桃夭云盘 0.9.5 · 技术交接与文件索引
 
 ## 1. 版本与新增入口
 
-以 0.9.3 交付工程为基础，沿用多用户、直连、管理端与回收站修复。源码路径相对工程目录，安装包及恢复边界见《使用与交接》。手机客户端版本号 13，包名 cn.taodrive，独立预览包为 cn.taodrive.preview091。
+以 0.9.4 交付工程为基础，沿用多用户、直连、管理端与回收站修复。源码路径相对工程目录，安装包及恢复边界见《使用与交接》。手机客户端版本号 14，包名 cn.taodrive，独立预览包为 cn.taodrive.preview091。
 
 - client/Client.cs 管理账号、筛选、文件夹拖入、预览与传输重试。client/DriveApi.cs 负责凭据保存、配对、接口请求和传输校验。client/TaoClient.ico 为图标。release/TaoClient.exe 可独立运行。
 - desktop/Users.cs 管理用户与备份，server/users.go 在同一端口按用户标识路由并检查完整凭据。管理指令由本机控制通道发起。主库位于 TaoVault，普通用户位于 TaoUsers/<用户编号>，账号表在 Catalog/Library.sqlite，不可当缓存删除。member.go 负责普通用户独立备份和恢复，主库任务不包含普通用户。
 - 手机首页通过 android/Safety.java 和 ReplicaClient.java 发出任务指令并缓存报告。server/checks.go 与 internal/storage/review.go 在服务端执行。每个账号各自保存结果，TLS 证书相同也不代表相同账号。旧手机检查服务已移出 APK，历史源码和相应的旧用例在 qa/Legacy-*.java.txt。
 - QA 源码包括 server/users_test.go、server/internal/pool/users_test.go、server/windows_client_test.go、qa/ClientFlow.cs、qa/control_flow.py、qa/SafetyFlowTest.java。qa/windows-tests.ps1 和 qa/android-tests.ps1 为历史测试入口。
+
+### 0.9.5 自动检查、告警与副本重建
+
+server/internal/storage/health.go 汇总硬盘信号并在 Catalog/BackupAlert-v1.txt 记录出现过可靠故障证据的备份卷标识。health 的 Allowed 是清理和修复前置条件。检查过程中用户播放或上传时，前台请求优先。server/checks.go 每分钟判断 24 小时周期和最近成功备份时间。server/report.go 复用周检的摘要结果，成员库独立。storage/review.go 仅重建已核实原件对应的异常副本，修复时复查快照、卷标识、文件身份、空间和内容，先隔离旧对象后提交，不修改原件。旧版手机请升级至内部版本号 14。
+
+/safety/job 和管理端状态包含 DiskHealth。副本任务提供 OriginalErrors、BackupErrors、Repaired、Current 和 Repairing。ReplicaClient 使用新版分页游标拉回过期明细，Safety 保留历史状态且清理仍要求最新三份内容核验。硬盘风险模式不发起额外全盘读取。
 
 ### 0.9.4 手机更新协议
 
@@ -171,4 +177,4 @@ Windows x64 环境需 .NET Framework 4.8、Go 1.26.4、JDK 17、Android SDK plat
 - **备份不是目录复制。** TaoDriveBackup 中 Objects 存内容，Snapshots 存各版本索引。保留数 0 表示全部保留。整理后 Retired 仍占空间，支持撤回整理。只读属性不能抵御有权限的恶意修改。历史恢复会生成 Recovered-日期时间 目录，避免直接覆盖在用库。
 - **绿色仅代表近期检查结果。** 灰色为未确认，蓝色为传输中，黄色为待核验，绿色为近期核验通过，红色为异常，云端标记说明当前授权范围内未匹配到手机原件。释放空间必须重新读取手机原件、NAS 原件和独立备份盘副本核对 SHA-256。任一不可读、版本不匹配或离线都应停止该文件的清理。只有 Android 11 及以上支持的媒体库项目，才请求用户通过系统确认移入手机回收站。不得把缓存状态、重复文件记录、同盘分类或已上传当作双盘备份证明。
 - **要区分手机清理、NAS 删除与备份整理。** 三条路径各有独立作用范围。仍参加 Syncthing 双向同步的手机文件，删除可能经其他软件传播。保留主动确认，禁止自动删除唯一副本。
-- **交付状态。** 0.9.4 已编译打包，按用户要求未进行实机、吞吐、备份恢复或升级验收。历史测试代码和缓存不代表测试通过。后续开发默认维持纯 P2P、兼容现有库，未经用户授权不连接生产 NAS、执行测试或清理资料。
+- **交付状态。** 0.9.5 已编译打包，按用户要求未进行实机、吞吐、备份恢复或升级验收。历史测试代码和缓存不代表测试通过。后续开发默认维持纯 P2P、兼容现有库，未经用户授权不连接生产 NAS、执行测试或清理资料。

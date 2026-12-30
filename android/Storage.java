@@ -140,6 +140,11 @@ public final class Storage extends DriveUi {
         JSONObject log=state.optJSONObject("Log"),t=state.optJSONObject("Task");
         String warning=state.optString("Warning");
         if(!warning.isEmpty()){TextView error=txt(body,warning,14,RED);pad(error,4,9);}
+        JSONObject health=state.optJSONObject("DiskHealth");
+        if(health!=null){
+            TextView label=bold(body,health.optString("Main")+"\n"+health.optString("Target"),13,health.optBoolean("Risk")?RED:MUTED);
+            pad(label,4,8);
+        }
         diskCard("主存储硬盘",main,false);diskCard("备份硬盘",dst,true);
         if(log==null||t==null)return;
         JSONArray logs=log.optJSONArray("Records");

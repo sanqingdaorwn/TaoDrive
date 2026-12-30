@@ -22,9 +22,9 @@ final class ReplicaClient {
         Page result=new Page();
         try(Offline db=new Offline(nas)){
             SQLiteDatabase sql=db.getWritableDatabase();
-            sql.execSQL("CREATE TABLE IF NOT EXISTS replica_cursor(one INTEGER PRIMARY KEY,run TEXT,pos INTEGER)");
+            sql.execSQL("CREATE TABLE IF NOT EXISTS replica_cursor_v2(one INTEGER PRIMARY KEY,run TEXT,pos INTEGER)");
             String run="";int pos=0;
-            try(Cursor c=sql.rawQuery("SELECT run,pos FROM replica_cursor WHERE one=1",null)){
+            try(Cursor c=sql.rawQuery("SELECT run,pos FROM replica_cursor_v2 WHERE one=1",null)){
                 if(c.moveToFirst()){run=c.getString(0);pos=c.getInt(1);}
             }
             if(!nas.current())throw new InterruptedException();
@@ -45,16 +45,17 @@ final class ReplicaClient {
             if(!result.reset&&end==pos)return result;
             sql.beginTransaction();
             try{
-                if(result.reset)sql.delete("safety",null,null);
+                // Keep the last known verdict until its replacement page arrives.
+                if(result.reset&&nextRun.isEmpty())sql.delete("safety",null,null);
                 for(int i=0;i<rows.length();i++){
                     JSONObject row=rows.getJSONObject(i);
                     String id=row.getString("ID"),value=row.getString("State");
                     long age=server-row.getLong("At");
-                    if(!id.matches("[a-f0-9]{64}")||age>=DAY||age<0||value.equals("absent"))continue;
+                    if(!id.matches("[a-f0-9]{64}")||age<0)continue;
                     sql.execSQL("INSERT OR REPLACE INTO safety VALUES(?,?,?)",new Object[]{id,value,now-age});
                     result.states.put(id,value);result.times.put(id,now-age);
                 }
-                sql.execSQL("INSERT OR REPLACE INTO replica_cursor VALUES(1,?,?)",new Object[]{nextRun,end});
+                sql.execSQL("INSERT OR REPLACE INTO replica_cursor_v2 VALUES(1,?,?)",new Object[]{nextRun,end});
                 sql.setTransactionSuccessful();
             }finally{sql.endTransaction();}
         }
@@ -62,8 +63,8 @@ final class ReplicaClient {
     }
     static void readCache(Offline db,Map<String,String> map,Map<String,Long> stamps){
         long now=System.currentTimeMillis();
-        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT id,state,stamp FROM safety WHERE stamp>? AND stamp<=?",
-                new String[]{Long.toString(now-DAY),Long.toString(now)})){
+        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT id,state,stamp FROM safety WHERE stamp>=? AND stamp<=?",
+                new String[]{"0",Long.toString(now)})){
             while(c.moveToNext()){map.put(c.getString(0),c.getString(1));stamps.put(c.getString(0),c.getLong(2));}
         }
     }
@@ -78,6 +79,9 @@ final class ReplicaClient {
         if(s.optInt("Failed")>0)text+="  ·  异常 "+s.optInt("Failed");
         if(s.optInt("Skipped")>0)text+="  ·  跳过 "+s.optInt("Skipped");
         if(s.optInt("Reused")>0)text+="  ·  复用 "+s.optInt("Reused");
+        if(s.optInt("Repaired")>0)text+="  ·  已修复 "+s.optInt("Repaired");
+        if(!s.optString("Repairing").isEmpty())text+="  ·  正在修复";
+        if(s.optLong("Finished")>0)text+="\n上轮结束  "+new java.text.SimpleDateFormat("MM-dd HH:mm",Locale.CHINA).format(new Date(s.optLong("Finished")));
         if(!s.optString("Note").isEmpty())text+="\n"+s.optString("Note");
         return text;
     }
