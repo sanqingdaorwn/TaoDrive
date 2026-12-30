@@ -275,6 +275,9 @@ func (d *Drive) purgeExpired(ids []string) {
 		delete(c.Found, id)
 		removed = append(removed, id)
 	}
+	if len(removed) > 0 {
+		d.pages.dirty.Add(1)
+	}
 	if len(removed) == 0 || d.saveCatalog(c.Sources) != nil {
 		return
 	}

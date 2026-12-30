@@ -13,6 +13,7 @@ final class VideoCovers {
     private static final LruCache<String,Long> lengths=new LruCache<>(4096);
     private static final LruCache<String,Long> failed=new LruCache<>(512);
     private static final int EDGE=352;
+    static void retry(){failed.evictAll();}
     static String time(long ms){
         long sec=Math.max(0,ms/1000);
         return sec>=3600?String.format(Locale.US,"%d:%02d:%02d",sec/3600,sec/60%60,sec%60):
@@ -46,10 +47,10 @@ final class VideoCovers {
             try{
                 byte[] data=link.request("/thumb?id="+f.id+"&poster=1",null,0,0);
                 Library.check();
-                Bitmap frame=android.graphics.BitmapFactory.decodeByteArray(data,0,data.length);
+                Bitmap frame=CloudThumbs.decode(data,448);
                 if(frame!=null){
                     Long duration=lengths.get(key);
-                    CloudThumbs.storeVideo(context,key,frame,duration==null?0:duration);
+                    CloudThumbs.storePoster(context,key,data,duration==null?0:duration);
                     return frame;
                 }
             }catch(InterruptedException cancel){throw cancel;}catch(Exception ignored){}

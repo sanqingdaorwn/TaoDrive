@@ -68,11 +68,26 @@ final class AlbumTools {
             ArrayList<String> dates=new ArrayList<>();ArrayList<Integer> points=new ArrayList<>();
             java.text.SimpleDateFormat fmt=new java.text.SimpleDateFormat(new String[]{"yyyy 年","yyyy 年 MM 月","yyyy.MM.dd"}[period],Locale.CHINA);
             groups=new int[rows.size()];
-            String last="";
+            String last="";long rangeStart=-1,rangeEnd=-1;
+            Calendar calendar=Calendar.getInstance();
             for(int i=0;i<rows.size();i++){
                 Main.Cloud f=(Main.Cloud)rows.get(i);
                 long at=order==3?f.uploaded:f.time;
-                String date=at>0?fmt.format(new Date(at)):"时间未知";
+                String date="时间未知";
+                if(at>0){
+                    if(at>=rangeStart&&at<rangeEnd)date=last;
+                    else{
+                        calendar.setTimeInMillis(at);
+                        date=fmt.format(calendar.getTime());
+                        calendar.set(Calendar.HOUR_OF_DAY,0);calendar.set(Calendar.MINUTE,0);
+                        calendar.set(Calendar.SECOND,0);calendar.set(Calendar.MILLISECOND,0);
+                        if(period<2)calendar.set(Calendar.DAY_OF_MONTH,1);
+                        if(period==0)calendar.set(Calendar.MONTH,Calendar.JANUARY);
+                        rangeStart=calendar.getTimeInMillis();
+                        calendar.add(period==0?Calendar.YEAR:period==1?Calendar.MONTH:Calendar.DAY_OF_MONTH,1);
+                        rangeEnd=calendar.getTimeInMillis();
+                    }
+                }else rangeStart=rangeEnd=-1;
                 if(!date.equals(last)){dates.add(date);points.add(i);last=date;}
                 groups[i]=dates.size()-1;
             }

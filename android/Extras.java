@@ -21,6 +21,27 @@ final class Extras {
         if(r==Activity.RESULT_OK&&data!=null&&data.getData()!=null)box.password(data.getData(),n==71);
         return true;
     }
+    void cacheSettings(){
+        final Link source=a.link;
+        a.toast("正在统计本空间缩略图…");
+        a.tasks.execute(()->{
+            long bytes=CloudThumbs.used(a,source.pin);
+            a.ui.post(()->{
+                if(!a.live()||!a.visible||a.link!=source)return;
+                new AlertDialog.Builder(a).setTitle("缩略图缓存 · "+Main.size(bytes))
+                    .setMessage("这里仅统计当前空间的照片缩略图和视频封面。所有空间共用约 96 MiB 的缓存，超出后会逐步清理旧图。清除后离线预览可能不可用，联网浏览会按需重新加载。手机相册、NAS 文件、其他空间的缩略图和传输进度均保留。")
+                    .setNegativeButton("保留",null).setPositiveButton("清除当前空间缓存",(d,i)->{
+                        a.tasks.execute(()->{
+                            int count=CloudThumbs.clear(a,source.pin);
+                            a.ui.post(()->{if(a.live()&&a.link==source){
+                                a.cache.evictAll();VideoCovers.rendered.evictAll();
+                                a.toast("已清除 "+count+" 张缩略图");
+                            }});
+                        });
+                    }).show();
+            });
+        });
+    }
     void settings(LinearLayout p){
         a.heading(p,"云盘与隐私");LinearLayout group=a.card(p);
         a.info(group,DriveUi.NAS,"设备与独立空间","扫码添加、切换或移除连接",v->Spaces.choose(a));a.line(group);
@@ -31,11 +52,15 @@ final class Extras {
             Privacy.prefs(a).edit().putInt("theme",i).apply();a.recreate();
         }).show());
         int version=Spaces.db(a).getInt("new."+a.link.pin,0);
-        a.info(group,DriveUi.REFRESH,"检查更新",version>15?"有新版 · "+version:"从配对 NAS 的 Updates 目录检查",v->Spaces.update(a));
+        a.info(group,Groups.VIDEO,"继续观看","查看此空间尚未看完的视频",v->PlaybackHistory.show(a));a.line(group);
+        a.info(group,DriveUi.LIB,"缩略图缓存","查看占用或清除本空间缓存",v->cacheSettings());
+        a.line(group);
+        a.info(group,DriveUi.REFRESH,"检查更新",version>16?"有新版 · "+version:"从配对 NAS 的 Updates 目录检查",v->Spaces.update(a));
         a.gap(p,12);
     }
     boolean matches(Main.Cloud f){
-        String name=(f.name+" "+f.folder()).toLowerCase(Locale.ROOT);
+        if(filter==0)return true;
+        String name=(filter==4||filter==5)?(f.name+" "+f.folder()).toLowerCase(Locale.ROOT):"";
         switch(filter){
         case 1:return faces.contains(f.id);
         case 2:return similar.contains(f.id);

@@ -154,7 +154,7 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/file", "/stream", "/thumb", "/upload", "/verify", "/safety":
+	case "/file", "/stream", "/thumb", "/preview", "/upload", "/verify", "/safety":
 		heavyRequests.Add(1)
 		defer func() { lastDemand.Store(time.Now().UnixMilli()); heavyRequests.Add(-1) }()
 	}
@@ -164,7 +164,7 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			d.page(w, r)
 			return
 		case "/addresses":
-			send(w, map[string]any{"hosts": addresses(d.port), "version": 15})
+			send(w, map[string]any{"hosts": addresses(d.port), "version": 16})
 			return
 		case "/updates":
 			d.updates(w, r)
@@ -251,6 +251,10 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	base := filepath.Join(store, id)
 	file := pool.Path(base + ".data")
 	part := base + ".part"
+	if r.Method == "GET" && r.URL.Path == "/preview" {
+		d.thumbnail(w, r, id, file)
+		return
+	}
 	if r.Method == "GET" && r.URL.Path == "/thumb" {
 		if q.Get("bin") == "1" {
 			bin := filepath.Join(d.root, "Trash", id)
@@ -266,7 +270,7 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				bad(w, 404)
 				return
 			}
-			if !d.poster(id, file, true) {
+			if !d.poster(r.Context(), id, file, true) {
 				bad(w, 415)
 				return
 			}

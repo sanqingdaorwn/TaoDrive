@@ -175,18 +175,35 @@ func (d *Drive) recordSources(w http.ResponseWriter, r *http.Request) {
 	c.Sources = next
 	send(w, map[string]int{"stored": len(in)})
 }
+
+type listedCatalog struct {
+	Items         []Listed
+	Pending       int
+	Trash         []trashRow
+	Excluded      []string
+	RetentionDays int
+	VideoPosters  bool
+}
+
 func (d *Drive) catalogList(w http.ResponseWriter, items []Item) {
-	trash, excluded, err := d.trashList()
+	data, err := d.makeCatalog(items)
 	if err != nil {
 		bad(w, 500)
 		return
 	}
+	send(w, data)
+}
+
+func (d *Drive) makeCatalog(items []Item) (listedCatalog, error) {
+	trash, excluded, err := d.trashList()
+	if err != nil {
+		return listedCatalog{}, err
+	}
 	c := &d.catalog
 	c.Lock()
-	if d.loadCatalog() != nil {
+	if err := d.loadCatalog(); err != nil {
 		c.Unlock()
-		bad(w, 500)
-		return
+		return listedCatalog{}, err
 	}
 	for i := range trash {
 		trash[i].Source = c.Sources[trash[i].ID]
@@ -223,15 +240,9 @@ func (d *Drive) catalogList(w http.ResponseWriter, items []Item) {
 			c.Lock()
 			c.active = false
 			c.Unlock()
+			d.pages.dirty.Add(1)
 		}()
 	}
 	c.Unlock()
-	send(w, struct {
-		Items         []Listed
-		Pending       int
-		Trash         []trashRow
-		Excluded      []string
-		RetentionDays int
-		VideoPosters  bool
-	}{rows, len(work), trash, excluded, 30, d.encoder() != ""})
+	return listedCatalog{rows, len(work), trash, excluded, 30, d.encoder() != ""}, nil
 }

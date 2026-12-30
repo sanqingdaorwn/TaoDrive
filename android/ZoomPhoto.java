@@ -12,7 +12,10 @@ import android.widget.ImageView;
 /** Offsets are in view pixels, relative to the fit-centred photo. */
 final class ZoomPhoto extends ImageView {
     interface Listener {
-        void step(int delta);
+        boolean animating();
+        void drag(float delta);
+        void release(boolean cancel,float velocity);
+        void chrome();
         void zoomChanged(float value);
     }
     private final Listener listener;
@@ -20,6 +23,8 @@ final class ZoomPhoto extends ImageView {
     private final GestureDetector taps;
     private final Matrix matrix=new Matrix();
     private final int minSwipe;
+    private android.view.VelocityTracker speed;
+    private boolean paging,ignore;
     private float factor=1, tx, ty, lastX, lastY, startX, startY;
     private boolean multi,allowSwipe,tapped;
 
@@ -27,8 +32,7 @@ final class ZoomPhoto extends ImageView {
         super(ctx);
         listener=handler;
         setScaleType(ScaleType.MATRIX);
-        minSwipe=Math.max(ViewConfiguration.get(ctx).getScaledTouchSlop()*3,
-                Math.round(48*getResources().getDisplayMetrics().density));
+        minSwipe=ViewConfiguration.get(ctx).getScaledTouchSlop();
         pinch=new ScaleGestureDetector(ctx,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
             @Override public boolean onScale(ScaleGestureDetector d){
                 zoomTo(factor*d.getScaleFactor(),d.getFocusX(),d.getFocusY());
@@ -38,6 +42,9 @@ final class ZoomPhoto extends ImageView {
         pinch.setQuickScaleEnabled(false);
         taps=new GestureDetector(ctx,new GestureDetector.SimpleOnGestureListener(){
             public boolean onDown(MotionEvent e){return true;}
+            @Override public boolean onSingleTapConfirmed(MotionEvent e){
+                if(!paging&&!multi&&!listener.animating())listener.chrome();return true;
+            }
             @Override public boolean onDoubleTap(MotionEvent e){
                 if(multi)return false;
                 tapped=true;allowSwipe=false;
@@ -78,25 +85,46 @@ final class ZoomPhoto extends ImageView {
     @Override public boolean onTouchEvent(MotionEvent e){
         int action=e.getActionMasked();
         if(action==MotionEvent.ACTION_DOWN){
-            multi=tapped=false;allowSwipe=factor<=1.001f;
+            ignore=listener.animating();
+            if(speed!=null){speed.recycle();speed=null;}
+            if(ignore)return true;
+            speed=android.view.VelocityTracker.obtain();
+            paging=multi=tapped=false;allowSwipe=factor<=1.001f;
             lastX=startX=e.getX();lastY=startY=e.getY();
         }
-        if(e.getPointerCount()>1){multi=true;allowSwipe=false;}
+        if(ignore)return true;
+        if(speed!=null)speed.addMovement(e);
+        if(e.getPointerCount()>1){
+            multi=true;allowSwipe=false;
+            if(paging){listener.drag(0);paging=false;}
+        }
         pinch.onTouchEvent(e);taps.onTouchEvent(e);
         if(action==MotionEvent.ACTION_POINTER_UP&&e.getPointerCount()==2){
             int remaining=e.getActionIndex()==0?1:0;
             lastX=e.getX(remaining);lastY=e.getY(remaining);
         }
         if(action==MotionEvent.ACTION_MOVE&&e.getPointerCount()==1){
-            if(factor>1.001f&&!pinch.isInProgress()){
+            if(allowSwipe&&!multi&&!tapped&&factor<=1.001f){
+                float dx=e.getX()-startX,dy=e.getY()-startY;
+                if(!paging&&Math.abs(dx)>minSwipe&&Math.abs(dx)>1.2f*Math.abs(dy))paging=true;
+                if(paging)listener.drag(dx);
+            }else if(factor>1.001f&&!pinch.isInProgress()){
                 tx+=e.getX()-lastX;ty+=e.getY()-lastY;applyMatrix();
             }
             lastX=e.getX();lastY=e.getY();
         }
-        if(action==MotionEvent.ACTION_UP&&allowSwipe&&!multi&&!tapped&&factor<=1.001f){
-            float dx=e.getX()-startX,dy=e.getY()-startY;
-            if(Math.abs(dx)>minSwipe&&Math.abs(dx)>Math.abs(dy)*1.3f)listener.step(dx<0?1:-1);
+        if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){
+            float velocity=0;
+            if(speed!=null){
+                speed.computeCurrentVelocity(1000);velocity=speed.getXVelocity();speed.recycle();speed=null;
+            }
+            if(paging)listener.release(action==MotionEvent.ACTION_CANCEL||multi||tapped,velocity);
+            paging=false;
         }
         return true;
+    }
+    @Override protected void onDetachedFromWindow(){
+        if(speed!=null){speed.recycle();speed=null;}
+        super.onDetachedFromWindow();
     }
 }

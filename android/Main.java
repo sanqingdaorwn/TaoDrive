@@ -24,8 +24,15 @@ public class Main extends DriveUi {
     final AlbumTools tools=new AlbumTools(this);
     final Handler ui=new Handler(Looper.getMainLooper());
     final ExecutorService scanner=Executors.newSingleThreadExecutor(), tasks=Executors.newSingleThreadExecutor(),
-            network=Executors.newSingleThreadExecutor(), thumbs=Executors.newFixedThreadPool(2),
-            covers=Executors.newFixedThreadPool(2);
+            network=Executors.newSingleThreadExecutor();
+    final ThreadPoolExecutor thumbs=previewPool(3), covers=previewPool(2);
+    static ThreadPoolExecutor previewPool(int workers){
+        ThreadPoolExecutor pool=new ThreadPoolExecutor(workers,workers,25,TimeUnit.SECONDS,
+            new LinkedBlockingQueue<Runnable>());
+        pool.allowCoreThreadTimeOut(true);return pool;
+    }
+    String cloudRevision="";
+    boolean suppressCached;
     SharedPreferences prefs;
     Link link;
     Library lib;
@@ -116,11 +123,17 @@ public class Main extends DriveUi {
         if(state!=null)try{
             if(!new Link(this,null).pin.equals(state.getString("space")))state=null;
         }catch(Exception invalid){state=null;}
+        if(state!=null){
+            int f=state.getInt("smart",0);
+            if(f>=0&&f<extras.filters.length)extras.filter=f;
+            extras.person=state.getString("person","");
+        }
         if(state!=null){tools.query=state.getString("query","");tools.stars=state.getBoolean("stars");}
         if(state!=null){pending=state.getString("pending");page=state.getInt("page");cloudTab=state.getBoolean("cloud");inTrash=cloudTab&&state.getBoolean("trash");filter=state.getInt("filter",-1);}
         if(state!=null){
             album=state.getString("album","");geoFilter=state.getString("place","");
             anchorId=state.getString("anchor","");anchorTop=state.getInt("top");anchorIndex=state.getInt("first");
+            restorePhoto=state.getString("photo","");
             lastVideo=state.getString("lastVideo","");reveal=state.getString("reveal","");
         }
         open();
@@ -128,9 +141,11 @@ public class Main extends DriveUi {
     protected void onSaveInstanceState(Bundle out){
         captureAnchor();
         if(link!=null)out.putString("space",link.pin);
+        out.putInt("smart",extras.filter);out.putString("person",extras.person);
         out.putString("query",tools.query);out.putBoolean("stars",tools.stars);
         out.putString("album",album);out.putString("place",geoFilter);
         out.putString("anchor",anchorId);out.putInt("first",anchorIndex);out.putInt("top",anchorTop);
+        out.putString("photo",viewer!=null?viewer.currentId():restorePhoto);
         out.putString("lastVideo",lastVideo);out.putString("reveal",reveal);
         super.onSaveInstanceState(out);out.putString("pending",pending);out.putInt("page",page);
         out.putBoolean("cloud",cloudTab);out.putBoolean("trash",inTrash);out.putInt("filter",filter);
@@ -141,9 +156,13 @@ public class Main extends DriveUi {
         }
         registering=link!=null&&!prefs.getBoolean("intro2",false);
         render(page==1);
+        if(link!=null&&!registering&&(extras.filter==1||extras.filter==2))extras.load();
     }
     protected void onResume(){
-        super.onResume();visible=true;watchTransfer();safety.watch();
+        super.onResume();visible=true;
+        if(Privacy.enabled(this)&&((Privacy)getApplication()).locked)return;
+        if(viewer!=null&&!viewer.isShowing())viewer.show();
+        watchTransfer();safety.watch();restoreViewer();
         if(fromPlayer){
             fromPlayer=false;
             if(page==1&&cloudTab&&online&&!cloud.isEmpty()){
@@ -159,9 +178,21 @@ public class Main extends DriveUi {
         }
     }
     protected void onPause(){
-        gestures.stop();visible=false;ui.removeCallbacks(safety.poll);ui.removeCallbacks(rescan);super.onPause();
+        captureAnchor();gestures.stop();visible=false;ui.removeCallbacks(safety.poll);ui.removeCallbacks(rescan);super.onPause();
+    }
+    protected void onStop(){
+        if(viewer!=null&&Privacy.enabled(this))viewer.hide();
+        super.onStop();
+    }
+    public void onTrimMemory(int level){
+        super.onTrimMemory(level);
+        if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN){
+            cache.trimToSize(3*1024*1024);
+            VideoCovers.rendered.trimToSize(1);
+        }
     }
     protected void onDestroy(){
+        if(viewer!=null){PhotoView old=viewer;viewer=null;old.dismiss();old.dispose();}
         if(observing)getContentResolver().unregisterContentObserver(observer);
         ui.removeCallbacksAndMessages(null);safety.client.io.shutdownNow();storageReader.shutdownNow();scanner.shutdownNow();tasks.shutdownNow();network.shutdownNow();thumbs.shutdownNow();covers.shutdownNow();super.onDestroy();
     }
@@ -189,46 +220,67 @@ public class Main extends DriveUi {
         });
     }
     void refreshCloud(boolean force){
-        if(link==null||changing||checking || (!force&&online&&SystemClock.elapsedRealtime()-lastCloud<20000))return;
+        if(link==null||registering||changing||checking || (!force&&online&&SystemClock.elapsedRealtime()-lastCloud<20000))return;
         checking=true;paintBadge();
         final int ticket=++requestGeneration;
+        final boolean loadCache=cloud.isEmpty()&&!suppressCached&&cloudRevision.isEmpty();
+        final String previous=online?cloudRevision:"";
         final Link nas=link;
         network.execute(()->{
             List<Cloud> next=new ArrayList<>();
             try {
-                if(cloud.isEmpty()){
+                Catalog cachedCatalog=null;
+                List<Cloud> fromDisk=null;
+                if(loadCache){
                     try{
                         Catalog local=Offline.browse(nas,true);
                         if(local!=null){
                             ArrayList<Cloud> cached=new ArrayList<>();
                             for(int i=0;i<local.items.length();i++)cached.add(new Cloud(local.items.getJSONObject(i)));
-                            ui.post(()->{if(live()&&ticket==requestGeneration&&cloud.isEmpty()){
+                            cachedCatalog=local;fromDisk=cached;
+                            ui.post(()->{if(live()&&link==nas&&ticket==requestGeneration&&cloud.isEmpty()){
                                 nas.offline=true;cloud=cached;setIds();if(page==1&&cloudTab)render(true);
                             }});
                         }
                     }catch(Exception ignored){}
                 }
-                Catalog catalog=Offline.browse(nas,false);
-                JSONArray list=catalog.items;
-                for(int i=0;i<list.length();i++)next.add(new Cloud(list.getJSONObject(i)));
+                Catalog update=Offline.browse(nas,false,cachedCatalog==null?previous:cachedCatalog.revision);
+                if(update==null&&cachedCatalog==null){
+                    ui.post(()->{
+                        if(!live()||link!=nas||ticket!=requestGeneration)return;
+                        lastCloud=SystemClock.elapsedRealtime();checking=false;online=true;nas.offline=false;
+                        networkError="";paintBadge();
+                        ui.removeCallbacks(checkCatalog);
+                        if(visible&&pendingCatalog>0&&cloudTab&&page==1)ui.postDelayed(checkCatalog,7500);
+                        safety.watch();
+                    });
+                    Spaces.refresh(nas);return;
+                }
+                final Catalog catalog=update==null?cachedCatalog:update;
+                if(update==null)next.addAll(fromDisk);
+                else for(int i=0;i<catalog.items.length();i++)next.add(new Cloud(catalog.items.getJSONObject(i)));
                 List<Cloud> bin=new ArrayList<>();
                 for(int i=0;i<catalog.trash.length();i++)bin.add(new Cloud(catalog.trash.getJSONObject(i)));
                 ui.post(()->{
-                    if(!live()||ticket!=requestGeneration)return;
+                    if(!live()||link!=nas||ticket!=requestGeneration)return;
+                    suppressCached=false;cloudRevision=catalog.revision;
                     nas.offline=false;nas.posters=catalog.posters;supportsCatalog=catalog.supported;pendingCatalog=catalog.pending;
                     supportsTrash=catalog.hasTrash;trash=bin;
                     if(cloudTab&&!supportsTrash)endPicking();
                     ui.removeCallbacks(checkCatalog);
                     if(pendingCatalog>0&&cloudTab&&page==1)ui.postDelayed(checkCatalog,7500);
                     checking=false;online=true;cloud=next;setIds();networkError="";lastCloud=SystemClock.elapsedRealtime();safety.watch();
-                    if(!registering)render(true);else paintBadge();
+                    if(!registering){render(true);restoreViewer();}else paintBadge();
                 });
                 Spaces.refresh(nas);
             }catch(Exception e){
                 ui.post(()->{
-                    if(!live()||ticket!=requestGeneration)return;
+                    if(!live()||link!=nas||ticket!=requestGeneration)return;
                     checking=false;online=false;nas.offline=true;if(cloudTab)endPicking();trash=Collections.emptyList();networkError=reason(e);
-                    if(networkError.contains("401")){cloud=Collections.emptyList();setIds();}
+                    cloudRevision="";
+                    if(networkError.contains("401")||networkError.contains("403")||networkError.contains("重新配对")){
+                        suppressCached=true;cloud=Collections.emptyList();setIds();
+                    }
                     if(!registering)render(true);else paintBadge();
                 });
             }
@@ -260,8 +312,15 @@ public class Main extends DriveUi {
     void render(boolean keep){
         if(!live())return;
         int y=keep&&sc!=null?sc.getScrollY():0;
-        if(keep)captureAnchor();
-        else{anchorIndex=anchorTop=0;anchorId=reveal="";}
+        String oldKey=activeAlbum;
+        captureAnchor();
+        activeAlbum=page==1&&link!=null&&!registering?albumKey():"";
+        if(!keep||!oldKey.isEmpty()&&!oldKey.equals(activeAlbum)){
+            anchorIndex=anchorTop=0;anchorId=reveal="";
+            int[] point=points.get(activeAlbum);
+            if(point!=null){anchorIndex=point[0];anchorTop=point[1];anchorId=anchors.getOrDefault(activeAlbum,"");}
+        }
+        thumbs.getQueue().clear();covers.getQueue().clear();
         root=col(null);root.setBackgroundColor(PAPER);
         root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),
             i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
@@ -613,7 +672,7 @@ public class Main extends DriveUi {
             });line(m);
         }
         info(m,KEY,"系统权限设置","管理媒体授权和相机权限",v->systemSettings());
-        gap(body,15);txt(body,"桃夭云盘 0.9.6  ·  仅直连，无中继",13,MUTED);
+        gap(body,15);txt(body,"桃夭云盘 0.9.7  ·  仅直连，无中继",13,MUTED);
         gap(body,8);report=txt(body,status,13,GREEN);
     }
     void remote(){tools.query="";tools.stars=false;cloudTab=true;filter=-1;album=geoFilter="";go(1);}
@@ -672,11 +731,23 @@ public class Main extends DriveUi {
         return link.receive(id,length,dst,this::message);
     }
 
+    PhotoView viewer;
+    String restorePhoto="";
     AbsListView listView;
     static final int PLAY=47;
     boolean fromPlayer;
     int anchorIndex,anchorTop;
     String anchorId="",lastVideo="",reveal="";
+    String activeAlbum="";
+    final LinkedHashMap<String,int[]> points=new LinkedHashMap<>();
+    final HashMap<String,String> anchors=new HashMap<>();
+    String albumKey(){
+        // Keep independent positions for each source, type, sort and filter.
+        return new JSONArray(Arrays.asList(link.pin,cloudTab,inTrash,filter,album,
+            cloudTab?prefs.getInt("cloudOrder",0):prefs.getInt("localOrder",0),
+            cloudTab?geoFilter:"",cloudTab?tools.query:"",cloudTab&&tools.stars,
+            cloudTab?extras.filter:0,cloudTab&&extras.filter==9?extras.person:"")).toString();
+    }
     void captureAnchor(){
         if(listView==null||listView.getChildCount()==0||!reveal.isEmpty())return;
         int i=listView.getFirstVisiblePosition();
@@ -684,6 +755,11 @@ public class Main extends DriveUi {
         Object row=listView.getItemAtPosition(i);
         anchorId=pickKey(row);
         anchorIndex=i;anchorTop=listView.getChildAt(0).getTop()-listView.getPaddingTop();
+        if(!activeAlbum.isEmpty()){
+            points.remove(activeAlbum);
+            points.put(activeAlbum,new int[]{anchorIndex,anchorTop});anchors.put(activeAlbum,anchorId);
+            if(points.size()>36){String oldest=points.keySet().iterator().next();points.remove(oldest);anchors.remove(oldest);}
+        }
     }
     int indexOf(AbsListView view,String id){
         if(!id.isEmpty())for(int i=0;i<view.getCount();i++){
@@ -702,16 +778,16 @@ public class Main extends DriveUi {
     }
     void showPlayed(){
         final AbsListView view=listView;
-        if(view==null||view.getCount()==0||reveal.isEmpty())return;
+        if(view==null||view.getCount()==0||reveal.isEmpty()||!cloudTab||inTrash)return;
         view.post(()->{
             if(!live()||view!=listView||reveal.isEmpty())return;
             int pos=indexOf(view,reveal);
-            if(pos<0){reveal="";return;}
+            if(pos<0){if(!checking&&online)reveal="";return;}
             int child=pos-view.getFirstVisiblePosition();
             View cell=child>=0&&child<view.getChildCount()?view.getChildAt(child):null;
             if(cell==null||cell.getBottom()<=0||cell.getTop()>=view.getHeight()){
                 anchorIndex=pos-pos%columns();anchorTop=Math.max(0,view.getHeight()/3);
-                anchorId=((Cloud)view.getItemAtPosition(anchorIndex)).id;
+                anchorId=pickKey(view.getItemAtPosition(anchorIndex));
                 view.setSelectionFromTop(anchorIndex,anchorTop);
             }
             reveal="";
@@ -721,6 +797,7 @@ public class Main extends DriveUi {
     void markVisibleVideos(){
         if(listView==null||!(listView.getAdapter() instanceof FilesAdapter))return;
         FilesAdapter a=(FilesAdapter)listView.getAdapter();
+        a.history=PlaybackHistory.load(this,link);
         for(int i=0;i<listView.getChildCount();i++){
             View cell=listView.getChildAt(i);
             Object row=listView.getItemAtPosition(i+listView.getFirstVisiblePosition());
@@ -907,14 +984,21 @@ public class Main extends DriveUi {
             ui.post(()->{
                 if(!live()||link!=nas)return;
                 busy=changing=false;status=summaryText;lastCloud=0;
-                cloud=trash=Collections.emptyList();
-                refreshCloud(true);render(false);
+                captureAnchor();
+                suppressCached=true;cloudRevision="";cloud=trash=Collections.emptyList();setIds();
+                refreshCloud(true);render(true);
                 if(partial)new AlertDialog.Builder(this).setTitle("操作结果").setMessage(summaryText).setPositiveButton("知道了",null).show();
                 else toast(summaryText);
             });
         });
     }
 
+    void retryVisible(){
+        if(listView!=null&&listView.getAdapter() instanceof FilesAdapter){
+            FilesAdapter ad=(FilesAdapter)listView.getAdapter();
+            ad.notifyDataSetChanged();
+        }
+    }
     void gallery(){
         LinearLayout head=col(root);pad(head,16,3);
         LinearLayout segment=row(head);segment.setBackground(bg(0xffe4ede9,14));pad(segment,4,4);
@@ -925,6 +1009,10 @@ public class Main extends DriveUi {
             b.setGravity(Gravity.CENTER);b.setMinHeight(dp(39));weight(b);
             b.setBackground(touch(active?WHITE:0,11));
             b.setOnClickListener(v->{
+                if(active){
+                    if(listView!=null)listView.setSelectionFromTop(0,0);
+                    return;
+                }
                 endPicking();extras.filter=0;cloudTab=target!=0;inTrash=target==2;filter=-1;album=geoFilter="";
                 render(false);if(cloudTab)refreshCloud(true);else scanLocal();
             });
@@ -935,7 +1023,10 @@ public class Main extends DriveUi {
             int k=i;TextView tab=txt(types,i<0?"全部":TYPES[i],14,i==filter?GREEN:MUTED);
             tab.setGravity(Gravity.CENTER);weight(tab);tab.setMinHeight(dp(42));
             if(i==filter){tab.setTypeface(Typeface.DEFAULT_BOLD);tab.setBackground(touch(MINT,13));}
-            tab.setOnClickListener(v->{endPicking();filter=k;album=geoFilter="";render(false);});
+            tab.setOnClickListener(v->{
+                if(k==filter&&listView!=null){listView.setSelectionFromTop(0,0);return;}
+                endPicking();filter=k;album=geoFilter="";render(false);
+            });
         }
         List<Object> selected=new ArrayList<>();
         SortedSet<String> names=new TreeSet<>();
@@ -973,6 +1064,8 @@ public class Main extends DriveUi {
             if(!supportsCatalog)txt(head,"请升级 NAS 服务端到 0.5 以读取原目录和拍摄时间",12,RED);
             else if(pendingCatalog>0)txt(head,"正在读取旧文件信息 · 还剩 "+pendingCatalog+" 个",12,GREEN);
             }
+            if(!inTrash&&!selecting&&filter==VIDEO&&online&&!PlaybackHistory.load(this,link).isEmpty())
+                action(head,"继续观看   ›",v->PlaybackHistory.show(this));
             if(online&&!inTrash&&!supportsTrash&&supportsCatalog)txt(head,"多选删除和恢复需要升级 NAS 服务端到 0.5",12,RED);
         }else if(lib!=null){
             for(Library.Doc f:lib.docs)if(filter<0||f.type()==filter){
@@ -1009,7 +1102,7 @@ public class Main extends DriveUi {
             if(!selecting){
                 if(!inTrash)action(sub,layoutName(),v->chooseLayout());
                 if(supportsTrash&&!selected.isEmpty())action(sub,"多选",v->startPicking(null));
-                action(sub,"刷新",v->{oldNas=false;updateHint();refreshCloud(true);});
+                action(sub,"刷新",v->{oldNas=false;updateHint();VideoCovers.retry();refreshCloud(true);retryVisible();});
             }
             thumbHint=txt(head,"",13,RED);updateHint();
         }
@@ -1046,15 +1139,27 @@ public class Main extends DriveUi {
         }
         listView.setClipToPadding(false);root.addView(listView,params(MATCH,0));weight(listView);
         FilesAdapter adapter=new FilesAdapter(selected);
+        listView.setRecyclerListener(v->{
+            if(v.getTag() instanceof FilesAdapter.Holder){
+                FilesAdapter.Holder h=(FilesAdapter.Holder)v.getTag();
+                h.cancel();h.img.setTag(null);h.img.setImageDrawable(null);
+            }
+        });
         listView.setAdapter(adapter);
         if(adapter.dates.labels.length>0){
             listView.setFastScrollEnabled(selected.size()>24);
             listView.setVerticalScrollbarPosition(View.SCROLLBAR_POSITION_RIGHT);
             listView.setOnScrollListener(new AbsListView.OnScrollListener(){
+                int lastGroup=-1;
                 public void onScrollStateChanged(AbsListView v,int state){}
                 public void onScroll(AbsListView v,int start,int shown,int total){
-                    if(v==listView&&!selecting&&start<adapter.dates.groups.length)
-                        pickCount.setText(adapter.dates.labels[adapter.dates.groups[start]]+" · "+count(total)+" 个");
+                    if(v==listView&&!selecting&&start>=0&&start<adapter.dates.groups.length){
+                        int group=adapter.dates.groups[start];
+                        if(lastGroup!=group){
+                            lastGroup=group;
+                            pickCount.setText(adapter.dates.labels[group]+" · "+count(total)+" 个");
+                        }
+                    }
                 }
             });
         }
@@ -1111,6 +1216,7 @@ public class Main extends DriveUi {
         final boolean grid=columns()>1;
         final boolean keepLabel=cloudTab?(prefs.getInt("cloudOrder",0)==2||prefs.getInt("cloudOrder",0)>=5):prefs.getInt("localOrder",0)>=2;
         final AlbumTools.Dates dates;
+        Map<String,PlaybackHistory.Mark> history=cloudTab&&!inTrash?PlaybackHistory.load(Main.this,link):Collections.emptyMap();
         FilesAdapter(List<Object> files){
             items=files;
             dates=new AlbumTools.Dates(files,prefs.getInt("cloudOrder",0),tools.period,cloudTab&&!inTrash);
@@ -1123,10 +1229,21 @@ public class Main extends DriveUi {
         public long getItemId(int i){return i;}
         class Holder {
             TextView title,info,when,tick,video,watched,security;
+            ProgressBar watchedBar;
             FrameLayout slot;
             ImageView img;
             View symbol;
             Future<?> load;
+            ThreadPoolExecutor loader;
+            android.os.CancellationSignal signal;
+            void cancel(){
+                if(signal!=null){signal.cancel();signal=null;}
+                if(load!=null){
+                    load.cancel(true);
+                    if(load instanceof Runnable&&loader!=null)loader.remove((Runnable)load);
+                    load=null;
+                }
+            }
         }
         void videoBadge(Holder h,Cloud f){
             String key=source.pin+"-"+f.id;
@@ -1138,11 +1255,24 @@ public class Main extends DriveUi {
             }
             h.video.setText(grid?"▶"+(duration.isEmpty()?"":" "+duration):"▶");
             h.video.setVisibility(View.VISIBLE);
+            PlaybackHistory.Mark mark=history.get(f.id);
             boolean seen=f.id.equals(lastVideo)&&!inTrash;
+            if(mark!=null&&mark.total>0){
+                if(h.watchedBar==null){
+                    h.watchedBar=new ProgressBar(Main.this,null,android.R.attr.progressBarStyleHorizontal);
+                    h.watchedBar.setMax(1000);h.watchedBar.setPadding(0,0,0,0);
+                    h.watchedBar.setProgressTintList(android.content.res.ColorStateList.valueOf(0xff53dbac));
+                    h.watchedBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0x80213130));
+                    h.slot.addView(h.watchedBar,new FrameLayout.LayoutParams(MATCH,dp(5),Gravity.BOTTOM));
+                }
+                h.watchedBar.setProgress(mark.fraction());
+                h.watchedBar.setContentDescription("播放至 "+mark.label());
+                h.watchedBar.setVisibility(View.VISIBLE);
+            }else if(h.watchedBar!=null)h.watchedBar.setVisibility(View.GONE);
             h.watched.setVisibility(seen?View.VISIBLE:View.GONE);
             if(!grid&&f.expiresAt==0){
                 String at=prefs.getInt("cloudOrder",0)==3?"上传 · "+date(f.uploaded):f.stamp();
-                h.when.setText((duration.isEmpty()?"":duration+"  ·  ")+at);
+                h.when.setText(mark!=null?"已播 "+mark.label()+"  ·  "+at:(duration.isEmpty()?"":duration+"  ·  ")+at);
             }
         }
         public View getView(int pos,View old,ViewGroup container){
@@ -1211,6 +1341,7 @@ public class Main extends DriveUi {
             h.when.setText(f==null?(time>0?date(time):""):prefs.getInt("cloudOrder",0)==3?"上传 · "+date(f.uploaded):f.stamp());
             }
             h.video.setVisibility(View.GONE);h.watched.setVisibility(View.GONE);
+            if(h.watchedBar!=null)h.watchedBar.setVisibility(View.GONE);
             final boolean movie=f!=null&&kind==VIDEO&&f.expiresAt==0;
             if(movie)videoBadge(h,f);
             else if(doc!=null&&kind==VIDEO){
@@ -1219,23 +1350,28 @@ public class Main extends DriveUi {
                 if(!grid&&!length.isEmpty())h.when.setText(length+"  ·  "+h.when.getText());
             }
             h.slot.setBackground(bg(Groups.PALE[kind],grid?8:11));
-            if(h.symbol!=null)h.slot.removeView(h.symbol);
-            h.symbol=new Glyph(kind,TINT[kind]);
-            h.slot.addView(h.symbol,0,new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.CENTER));
+            if(h.symbol==null||!Integer.valueOf(kind).equals(h.symbol.getTag())){
+                if(h.symbol!=null)h.slot.removeView(h.symbol);
+                h.symbol=new Glyph(kind,TINT[kind]);h.symbol.setTag(kind);
+                h.slot.addView(h.symbol,0,new FrameLayout.LayoutParams(dp(24),dp(24),Gravity.CENTER));
+            }else h.symbol.setVisibility(View.VISIBLE);
             h.img.setImageDrawable(null);h.img.setTag(o);
-            if(h.load!=null)h.load.cancel(true);
+            h.cancel();
             if(((doc!=null&&kind<=VIDEO)||(f!=null&&kind==PHOTO)||movie)&&!thumbs.isShutdown()){
                 String key=f!=null?source.pin+"-"+f.id:doc.uri+"|"+doc.modified+"|"+doc.size;
                 Bitmap hit=cache.get(key);
                 if(hit==null&&movie)hit=VideoCovers.rendered.get(key);
                 if(hit!=null){h.img.setImageBitmap(hit);h.symbol.setVisibility(View.INVISIBLE);if(grid&&!keepLabel)h.title.setVisibility(View.GONE);}
-                else h.load=(movie?covers:thumbs).submit(()->{
+                else {
+                    final android.os.CancellationSignal signal=new android.os.CancellationSignal();
+                    h.signal=signal;h.loader=movie?covers:thumbs;
+                    h.load=h.loader.submit(()->{
                     if(Thread.currentThread().isInterrupted()||version!=galleryVersion)return;
                     try{
                         Bitmap bm;
                         if(movie)bm=VideoCovers.load(Main.this,source,f);
                         else if(f!=null)bm=CloudThumbs.load(Main.this,source,f.id,f.expiresAt>0);
-                        else if(Build.VERSION.SDK_INT>=29)bm=getContentResolver().loadThumbnail(doc.uri,new android.util.Size(grid?320:160,grid?320:160),null);
+                        else if(Build.VERSION.SDK_INT>=29)bm=getContentResolver().loadThumbnail(doc.uri,new android.util.Size(grid?320:160,grid?320:160),signal);
                         else if(doc.type()==PHOTO)bm=MediaStore.Images.Thumbnails.getThumbnail(getContentResolver(),
                             ContentUris.parseId(doc.uri),MediaStore.Images.Thumbnails.MICRO_KIND,null);
                         else if(doc.type()==VIDEO)bm=MediaStore.Video.Thumbnails.getThumbnail(getContentResolver(),
@@ -1244,7 +1380,7 @@ public class Main extends DriveUi {
                         if(bm!=null&&!Thread.currentThread().isInterrupted()){
                             cache.put(key,bm);
                             ui.post(()->{
-                                if(live()&&version==galleryVersion&&h.img.getTag()==o){
+                                if(live()&&version==galleryVersion&&h.img.getTag()==o&&!signal.isCanceled()){
                                     h.img.setImageBitmap(bm);h.symbol.setVisibility(View.INVISIBLE);
                                     if(movie)videoBadge(h,f);
                                     if(grid&&!keepLabel)h.title.setVisibility(View.GONE);
@@ -1255,8 +1391,9 @@ public class Main extends DriveUi {
                         if(f!=null&&f.expiresAt==0&&"NAS HTTP 404".equals(err.getMessage()))ui.post(()->{
                             if(live()&&version==galleryVersion&&!oldNas){oldNas=true;updateHint();}
                         });
-                    }catch(Exception ignored){}
-                });
+                    }catch(Exception|OutOfMemoryError ignored){}
+                    });
+                }
             }
             return old;
         }
@@ -1300,8 +1437,15 @@ public class Main extends DriveUi {
         }
         safety.recheck(Collections.singletonList(doc));
     }
+    void restoreViewer(){
+        if(!visible||Privacy.enabled(this)&&((Privacy)getApplication()).locked||restorePhoto.isEmpty()||page!=1||!online||viewer!=null||inTrash||!cloudTab)return;
+        String id=restorePhoto;restorePhoto="";
+        for(Cloud f:cloud)if(f.id.equals(id)&&f.kind==PHOTO){preview(f);return;}
+    }
     void openPhotos(List<Object> selected,Cloud first){
-        new PhotoView(this,selected,first);
+        if(viewer!=null||first.expiresAt>0||!live())return;
+        captureAnchor();
+        viewer=new PhotoView(this,selected,first);
     }
     void preview(Cloud f){
         int k=f.kind;

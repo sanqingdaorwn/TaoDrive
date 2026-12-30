@@ -47,7 +47,12 @@ class Link {
  public void checkServerTrusted(X509Certificate[] a,String t)throws java.security.cert.CertificateException{try{a[0].checkValidity();if(!certificate.equals(hex(MessageDigest.getInstance("SHA-256").digest(a[0].getEncoded()))))throw new SecurityException();}catch(Exception e){throw new java.security.cert.CertificateException(e);}}
  }},null);factory=ssl.getSocketFactory();host=cfg.optString("last","");
  }
- static String hex(byte[] b){StringBuilder s=new StringBuilder();for(byte x:b)s.append(String.format(Locale.US,"%02x",x&255));return s.toString();}
+ private static final String DIGITS="0123456789abcdef";
+ static String hex(byte[] b){
+    char[] out=new char[2*b.length];int i=0;
+    for(byte value:b){int v=value&255;out[i++]=DIGITS.charAt(v>>>4);out[i++]=DIGITS.charAt(v&15);}
+    return new String(out);
+ }
  static byte[] read(InputStream in)throws IOException{try(InputStream i=in;ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[65536];int n;while((n=i.read(b))!=-1)out.write(b,0,n);return out.toByteArray();}}
  final HostnameVerifier verifier=this::sameCertificate;
  private boolean sameCertificate(String name,SSLSession session){
@@ -90,6 +95,12 @@ class Link {
     }catch(Exception ignored){}
     return "";
  }
+ boolean localPlayback(){
+    try{
+        return !host.isEmpty()&&host.equals(localFirst())&&!Transfers.running&&
+            !ctx.getSystemService(android.net.ConnectivityManager.class).isActiveNetworkMetered();
+    }catch(Exception ignored){return false;}
+ }
  String route(){return host.isEmpty()?"正在选择线路":host.startsWith("[")?"IPv6 直连":"局域网 IPv4";}
  HttpsURLConnection connect(String h,String path)throws Exception{
     if(!h.matches("(\\[[a-fA-F0-9:]+\\]|[0-9.]+):(24483|245[0-9]{2})"))throw new IOException("地址无效");
@@ -126,7 +137,19 @@ class Link {
  byte[] request(String path,byte[] body,long start,int count)throws Exception{
     return request(path,body,start,count,null);
  }
- byte[] request(String path,byte[] body,long start,int count,RemoteMedia source)throws Exception{
+ interface ContentRead {
+    void checkOpen()throws IOException;
+    void bind(HttpsURLConnection u)throws IOException;
+    void unbind();
+    long getSize();
+ }
+ byte[] manifest(String revision)throws Exception{
+    return request("/manifest?format=2",null,0,0,null,revision);
+ }
+ byte[] request(String path,byte[] body,long start,int count,ContentRead source)throws Exception{
+    return request(path,body,start,count,source,"");
+ }
+ private byte[] request(String path,byte[] body,long start,int count,ContentRead source,String revision)throws Exception{
     if(offline&&path.startsWith("/thumb?"))throw new IOException("离线缓存");
     String preferred=localFirst();
     LinkedHashSet<String> all=routes();
@@ -135,19 +158,33 @@ class Link {
         HttpsURLConnection u=null;
         boolean complete=false;
         try{
-            if(path.startsWith("/safety"))Library.check();
+            Library.check();
             if(source!=null)source.checkOpen();
+            if(source instanceof MediaRead&&((MediaRead)source).wifiOnly&&
+               (!h.equals(preferred)||!localPlayback()))throw new InterruptedIOException();
             u=connect(h,path);
             if(source!=null)source.bind(u);
+            boolean conditional=!revision.isEmpty()&&revision.matches("[0-9a-f]{64}");
+            if(conditional)u.setRequestProperty("If-None-Match","\""+revision+"\"");
+            if(path.startsWith("/manifest"))u.setReadTimeout(30000);
+            if(path.startsWith("/stream?")&&path.endsWith("&prepare=1"))u.setReadTimeout(7500);
             if(count>0)u.setRequestProperty("Range","bytes="+start+"-"+(start+count-1));
             if(body!=null){
                 u.setDoOutput(true);u.setRequestMethod((path.startsWith("/pair")||path.startsWith("/safety")||path.equals("/organize")||path.equals("/sources")||path.equals("/trash")||path.equals("/restore")||path.equals("/storage"))?"POST":"PUT");
                 u.setFixedLengthStreamingMode(body.length);
                 try(OutputStream o=u.getOutputStream()){o.write(body);}
             }
+            if(conditional&&u.getResponseCode()==304){
+                if(!("\""+revision+"\"").equals(u.getHeaderField("ETag")))throw new IOException("归档版本未确认");
+                host=h;complete=true;return null;
+            }
             expect(u,count>0?206:200);
             host=h;
-            if(source!=null){
+            if(source!=null&&count>0){
+                String expected="bytes "+start+"-"+(start+count-1)+"/"+source.getSize();
+                if(!expected.equalsIgnoreCase(u.getHeaderField("Content-Range"))||
+                   (u.getContentLengthLong()>=0&&u.getContentLengthLong()!=count))
+                   throw new IOException("媒体分段不匹配");
                 byte[] result=new byte[count];
                 try(InputStream in=u.getInputStream()){
                     for(int offset=0;offset<count;){
@@ -155,6 +192,22 @@ class Link {
                         int n=in.read(result,offset,count-offset);
                         if(n<0)throw new EOFException();
                         offset+=n;
+                    }
+                }
+                complete=true;
+                return result;
+            }
+            if(path.startsWith("/preview?")){
+                long n=u.getContentLengthLong();
+                if(n<1||n>(8L<<20))throw new IOException("预览图尺寸异常");
+                byte[] result=new byte[(int)n];
+                try(DataInputStream in=new DataInputStream(u.getInputStream())){
+                    for(int off=0;off<result.length;){
+                        if(source!=null)source.checkOpen();
+                        Library.check();
+                        int got=in.read(result,off,Math.min(65536,result.length-off));
+                        if(got<0)throw new EOFException();
+                        off+=got;
                     }
                 }
                 complete=true;
@@ -177,6 +230,7 @@ class Link {
             byte[] result=read(u.getInputStream());complete=true;return result;
         }catch(IOException x){
             if(source!=null)source.checkOpen();
+            Library.check();
             last=x;
             if(h.equals(preferred))retryLan=android.os.SystemClock.elapsedRealtime()+20000;
         }finally{if(source!=null)source.unbind();if(!complete&&u!=null)u.disconnect();}
@@ -251,12 +305,14 @@ class Link {
  JSONObject r=new JSONObject(new String(request("/pair?name="+Uri.encode(android.os.Build.MODEL),new byte[0],0,0),"UTF-8"));
  cfg.remove("pair");cfg.put("key",r.getString("key"));cfg.put("last",host);
  if(!pin.equals(scope(cfg)))throw new IOException("用户身份不匹配");
- Spaces.store(ctx,cfg);
- if(!prefs.edit().clear().putString("config",cfg.toString()).commit())throw new IOException("保存失败");
+ synchronized(spaceGuard){
+    Spaces.store(ctx,cfg);
+    if(!prefs.edit().clear().putString("config",cfg.toString()).commit())throw new IOException("保存失败");
+ }
  }
  interface Progress{void show(String s);}
 
- static final Object lock=new Object();
+ static final Object lock=new Object(),spaceGuard=new Object();
 
  String sha(Doc f)throws Exception {
     MessageDigest m=MessageDigest.getInstance("SHA-256");

@@ -9,6 +9,7 @@ import java.io.*;
 import java.util.*;
 
 final class Catalog {
+    String revision="";
     static final String PERMISSION="android.permission.ACCESS_MEDIA_LOCATION";
     static final String[] KINDS={"photo","video","audio","file"};
     final boolean supported,posters;

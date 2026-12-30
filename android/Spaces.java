@@ -24,7 +24,7 @@ final class Spaces {
             if(fresh!=null&&fresh.length()>0&&l.current()){
                 JSONObject copy=new JSONObject(l.cfg.toString());
                 copy.put("hosts",fresh).put("last",l.host);
-                synchronized(Link.lock){
+                synchronized(Link.spaceGuard){
                     if(l.current()){
                         l.prefs.edit().putString("config",copy.toString()).apply();store(l.ctx,copy);
                     }
@@ -35,7 +35,7 @@ final class Spaces {
         }catch(Exception ignored){}
     }
     static void choose(Main a){
-        try{store(a,a.link.cfg);}catch(Exception ignored){}
+        try{synchronized(Link.spaceGuard){if(a.link.current())store(a,new JSONObject(a.prefs.getString("config","{}")));}}catch(Exception ignored){}
         SharedPreferences p=db(a);
         ArrayList<String> pins=new ArrayList<>(),names=new ArrayList<>();
         for(String k:p.getAll().keySet())if(k.startsWith("space.")){
@@ -56,7 +56,13 @@ final class Spaces {
                         String config=p.getString("space."+pin,"");
                         try{if(!pin.equals(new Link(a,config).pin))throw new IOException();}
                         catch(Exception invalid){a.toast("配对信息不可用，请重新扫码");return;}
-                        a.schedule(false);a.prefs.edit().clear().putString("config",config).putBoolean("intro2",true).commit();
+                        a.schedule(false);
+                        synchronized(Link.spaceGuard){
+                            if(!a.prefs.edit().clear().putString("config",config).putBoolean("intro2",true).commit()){
+                                a.toast("无法写入空间设置，请检查手机空间");a.recreate();return;
+                            }
+                        }
+                        a.requestGeneration++;a.epoch++;
                         Transfers.resetSpace();a.recreate();
                     }).setNegativeButton("取消",null).show();
             }).show();

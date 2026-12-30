@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 
 	_ "golang.org/x/image/bmp"
@@ -33,16 +34,28 @@ func (d *Drive) thumbnail(w http.ResponseWriter, r *http.Request, id, path strin
 	dir := filepath.Join(d.root, "Thumbs")
 	cache := filepath.Join(dir, id+".jpg")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if serveCached(w, cache) {
+	hd := r.URL != nil && r.URL.Path == "/preview"
+	if !hd && serveCached(w, cache) {
 		return
 	}
 	thumbnailLock.Lock()
-	defer thumbnailLock.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			thumbnailLock.Unlock()
+		}
+	}()
 	if r.Context().Err() != nil {
 		return
 	}
-	if serveCached(w, cache) {
-		return
+	if !hd && !missing(cache) {
+		thumbnailLock.Unlock()
+		locked = false
+		if serveCached(w, cache) {
+			return
+		}
+		thumbnailLock.Lock()
+		locked = true
 	}
 	info, e := f.Stat()
 	if e != nil || info.Size() > 96<<20 {
@@ -72,13 +85,17 @@ func (d *Drive) thumbnail(w http.ResponseWriter, r *http.Request, id, path strin
 	if r.Context().Err() != nil {
 		return
 	}
-	scaled := makeThumb(original, orientation)
+	edge, quality := 448, 81
+	if hd {
+		edge, quality = 2048, 87
+	}
+	scaled := fitPreview(original, orientation, edge)
 	var b bytes.Buffer
-	if jpeg.Encode(&b, scaled, &jpeg.Options{Quality: 81}) != nil {
+	if jpeg.Encode(&b, scaled, &jpeg.Options{Quality: quality}) != nil {
 		bad(w, 500)
 		return
 	}
-	if os.MkdirAll(dir, 0700) == nil {
+	if !hd && os.MkdirAll(dir, 0700) == nil {
 		// A failed cache write should not prevent viewing the photo.
 		temp, e := os.CreateTemp(dir, "thumb-*.tmp")
 		if e == nil {
@@ -89,7 +106,13 @@ func (d *Drive) thumbnail(w http.ResponseWriter, r *http.Request, id, path strin
 			}
 		}
 	}
+	thumbnailLock.Unlock()
+	locked = false
+	if r.Context().Err() != nil {
+		return
+	}
 	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Content-Length", strconv.Itoa(b.Len()))
 	w.Write(b.Bytes())
 }
 func serveCached(w http.ResponseWriter, name string) bool {
@@ -106,11 +129,12 @@ func serveCached(w http.ResponseWriter, name string) bool {
 	io.Copy(w, f)
 	return true
 }
-func makeThumb(src image.Image, rotation int) image.Image {
+func makeThumb(src image.Image, rotation int) image.Image { return fitPreview(src, rotation, 448) }
+func fitPreview(src image.Image, rotation, edge int) image.Image {
 	w, h := src.Bounds().Dx(), src.Bounds().Dy()
-	if m := max(w, h); m > 448 {
-		w = max(1, w*448/m)
-		h = max(1, h*448/m)
+	if m := max(w, h); m > edge {
+		w = max(1, w*edge/m)
+		h = max(1, h*edge/m)
 	}
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.Draw(out, out.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)

@@ -52,14 +52,14 @@ final class PlayerPages {
                     if(thumb==null&&!Thread.currentThread().isInterrupted()&&p.link.current()){
                         byte[] bytes=p.link.request("/thumb?id="+target.id+"&poster=1",null,0,0);
                         Library.check();
-                        thumb=BitmapFactory.decodeByteArray(bytes,0,bytes.length);
+                        thumb=CloudThumbs.decode(bytes,448);
                         if(thumb!=null)VideoCovers.cachePoster(p,key,thumb);
                     }
                     Bitmap image=thumb;
                     if(image!=null&&!Thread.currentThread().isInterrupted())p.ui.post(()->{
                         if(!closed&&id.equals(target.id)){cover=image;picture.setImageBitmap(image);}
                     });
-                }catch(Exception ignored){}
+                }catch(Exception|OutOfMemoryError ignored){}
             });
         }
     }

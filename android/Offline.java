@@ -21,44 +21,80 @@ final class Offline extends SQLiteOpenHelper {
         try(Cursor c=getReadableDatabase().rawQuery("SELECT v FROM data WHERE k=?",new String[]{key})){return c.moveToFirst()?c.getBlob(0):null;}
     }
     void write(String key,byte[] data){getWritableDatabase().execSQL("INSERT OR REPLACE INTO data VALUES (?,?)",new Object[]{key,data});}
-    static synchronized Catalog browse(Link l,boolean offline)throws Exception{
-        try(Offline db=new Offline(l)){
+    static String fingerprint(byte[] data)throws Exception{
+        return Link.hex(MessageDigest.getInstance("SHA-256").digest(data));
+    }
+    static Catalog browse(Link link,boolean offline)throws Exception{return browse(link,offline,"");}
+    // A null result online means a positively confirmed, unchanged manifest.
+    // A forced refresh can omit the revision and rebuild from cached pages.
+    static Catalog browse(Link l,boolean offline,String revision)throws Exception{
+        if(offline)return assemble(l,true,null);
+        for(int attempt=0;;attempt++){
+            Library.check();
             byte[] header;
-            if(offline)header=db.read("active");
-            else try{header=l.request("/manifest",null,0,0);}
+            try{header=l.manifest(attempt==0?revision:"");}
             catch(IllegalStateException old){
-                if(old.getMessage().contains("400")||old.getMessage().contains("404"))return new Catalog(l.get("/list?catalog=1"));
+                String detail=String.valueOf(old.getMessage());
+                if(detail.startsWith("NAS HTTP 400")||detail.startsWith("NAS HTTP 404"))
+                    return new Catalog(l.get("/list?catalog=1"));
                 throw old;
             }
+            if(header==null||(!revision.isEmpty()&&revision.equals(fingerprint(header))))return null;
+            try{return assemble(l,false,header);}
+            catch(IllegalStateException changed){
+                // New uploads can invalidate an outstanding part. Retry once
+                // against the newest manifest, reusing already verified pages.
+                if(attempt>0||!String.valueOf(changed.getMessage()).startsWith("NAS HTTP 409"))throw changed;
+            }
+        }
+    }
+    private static JSONArray pages(Offline db,Link l,JSONArray keys,Set<String> used,boolean offline)throws Exception{
+        JSONArray rows=new JSONArray();
+        for(int i=0;i<keys.length();i++){
+            Library.check();
+            String key=keys.getString(i);
+            if(!key.matches("[a-f0-9]{64}"))throw new IOException("归档页标识无效");
+            used.add(key);
+            byte[] data=db.read(key);
+            if(data!=null&&!key.equals(fingerprint(data)))data=null;
+            if(data==null&&!offline){
+                data=l.request("/manifest?part="+key,null,0,0);
+                if(!key.equals(fingerprint(data)))throw new IOException("相册页内容不完整，请刷新");
+                if(data.length<=512*1024)db.write(key,data);
+            }
+            if(data==null)throw new IOException("缓存页已过期");
+            JSONArray page=new JSONArray(new String(data,"UTF-8"));
+            for(int j=0;j<page.length();j++)rows.put(page.get(j));
+        }
+        return rows;
+    }
+    private static synchronized Catalog assemble(Link l,boolean offline,byte[] header)throws Exception{
+        try(Offline db=new Offline(l)){
+            if(offline)header=db.read("active");
             if(header==null)return null;
             JSONObject info=new JSONObject(new String(header,"UTF-8"));
-            JSONArray pages=info.getJSONArray("Pages"),rows=new JSONArray();
             Set<String> used=new HashSet<>();used.add("active");
-            for(int i=0;i<pages.length();i++){
-                Library.check();
-                String key=pages.getString(i);used.add(key);
-                byte[] data=db.read(key);
-                if(data==null&&!offline){
-                    data=l.request("/manifest?part="+key,null,0,0);
-                    if(!key.equals(Link.hex(MessageDigest.getInstance("SHA-256").digest(data))))throw new IOException("相册页内容不完整，请刷新");
-                    db.write(key,data);
-                }
-                if(data==null)throw new IOException("缓存页已过期");
-                JSONArray page=new JSONArray(new String(data,"UTF-8"));
-                for(int j=0;j<page.length();j++)rows.put(page.get(j));
+            info.put("Items",pages(db,l,info.getJSONArray("Pages"),used,offline));
+            if(info.optInt("Format")==2){
+                info.put("Trash",pages(db,l,info.getJSONArray("TrashPages"),used,offline));
+                info.put("Excluded",pages(db,l,info.getJSONArray("ExcludedPages"),used,offline));
             }
-            if(!offline){
+            Catalog result=new Catalog(info);
+            result.revision=fingerprint(header);
+            if(!offline&&header.length<=512*1024){
                 SQLiteDatabase d=db.getWritableDatabase();
                 d.beginTransaction();
                 try{
                     db.write("active",header);
+                    ArrayList<String> stale=new ArrayList<>();
                     try(Cursor c=d.rawQuery("SELECT k FROM data",null)){
-                        while(c.moveToNext())if(!used.contains(c.getString(0)))d.delete("data","k=?",new String[]{c.getString(0)});
+                        while(c.moveToNext())if(!used.contains(c.getString(0)))stale.add(c.getString(0));
                     }
+                    for(String key:stale)d.delete("data","k=?",new String[]{key});
                     d.setTransactionSuccessful();
                 }finally{d.endTransaction();}
             }
-            info.put("Items",rows);return new Catalog(info);
+            return result;
         }
     }
     // Cached labels never authorize a phone cleanup.

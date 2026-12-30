@@ -1,13 +1,20 @@
-﻿# 桃夭云盘 0.9.6 · 技术交接与文件索引
+﻿# 桃夭云盘 0.9.7 · 技术交接与文件索引
 
 ## 1. 版本与新增入口
 
-以 0.9.5 交付工程为基础，沿用多用户、直连、管理端与回收站修复。源码路径相对工程目录，安装包及恢复边界见《使用与交接》。手机客户端版本号 15，包名 cn.taodrive，独立预览包为 cn.taodrive.preview091。
+以 0.9.6 交付工程为基础，沿用多用户、直连、管理端与回收站修复。源码路径相对工程目录，安装包及恢复边界见《使用与交接》。手机客户端版本号 16，包名 cn.taodrive，独立预览包为 cn.taodrive.preview091。
 
 - client/Client.cs 管理账号、筛选、文件夹拖入、预览与传输重试。client/DriveApi.cs 负责凭据保存、配对、接口请求和传输校验。client/TaoClient.ico 为图标。release/TaoClient.exe 可独立运行。
 - desktop/Users.cs 管理用户与备份，server/users.go 在同一端口按用户标识路由并检查完整凭据。管理指令由本机控制通道发起。主库位于 TaoVault，普通用户位于 TaoUsers/<用户编号>，账号表在 Catalog/Library.sqlite，不可当缓存删除。member.go 负责普通用户独立备份和恢复，主库任务不包含普通用户。
 - 手机首页通过 android/Safety.java 和 ReplicaClient.java 发出任务指令并缓存报告。server/checks.go 与 internal/storage/review.go 在服务端执行。每个账号各自保存结果，TLS 证书相同也不代表相同账号。旧手机检查服务已移出 APK，历史源码和相应的旧用例在 qa/Legacy-*.java.txt。
 - QA 源码包括 server/users_test.go、server/internal/pool/users_test.go、server/windows_client_test.go、qa/ClientFlow.cs、qa/control_flow.py、qa/SafetyFlowTest.java。qa/windows-tests.ps1 和 qa/android-tests.ps1 为历史测试入口。
+
+### 0.9.7 相册与播放管线
+
+- server/pages.go 与 catalog.go 按账号提供 /manifest?format=2，归档、回收站、排除项分别通过 Pages、TrashPages、ExcludedPages 标识内容页。普通 /manifest 仍输出旧格式。If-None-Match 命中当前摘要时返回 304。android/Offline.java 校验页摘要，409 重新请求一次，Main.java 只在清单变化时重建对象，选中项与锚点按筛选范围保留。
+- server/thumbnail.go 增加 GET /preview?id=…，鉴权后在内存生成最长边 2048 像素的 JPEG，不覆盖普通缩略图；原图仍经 /file 且按 SHA-256 校验。android/PhotoView.java、ZoomPhoto.java 负责翻页、缩放与收藏。CloudThumbs.java 限制尺寸，后台回收较旧缓存并按空间清理。MediaRead.java 在离开视图时取消请求。
+- server/previews.go 优先在第 0.75 秒尝试生成封面，短片回退第一帧。extras.go 提供 Size、Queued、Through、Duration 转码反馈，等待者超过 32 秒不轮询时按周期停止临时转码。Player.java 与 PlayerPages.java 管理播放队列和当前解码器，RemoteMedia.java 逐段校验返回范围，并有条件地在局域网预读一段。PlaybackHistory.java 按空间隔离续播位置，不存媒体内容。
+- 地址配置与传输锁分离。旧手机、预览版及独立 Windows 客户端仍使用原有配对和数据文件。
 
 ### 0.9.6 保护状态与核验明细
 

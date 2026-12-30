@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"taodrive/internal/pool"
 	"time"
@@ -139,7 +141,65 @@ func (d *Drive) organize(w http.ResponseWriter, r *http.Request) {
 	send(w, map[string]int{"Changed": len(q.IDs)})
 }
 
-var transcoding sync.Map
+type playbackJob struct {
+	seen    atomic.Int64
+	through atomic.Int64
+	failed  atomic.Bool
+	total   int64
+}
+
+var transcoding sync.Map // one active conversion per file; no media payloads
+func (j *playbackJob) update(w http.ResponseWriter) {
+	j.seen.Store(time.Now().UnixMilli())
+	size := int64(0)
+	if j.failed.Load() {
+		size = -1
+	}
+	send(w, map[string]int64{"Size": size, "Through": j.through.Load(), "Duration": j.total})
+}
+
+// A client polls every 1.25 s while waiting. Don't tie up the encoder for
+// the rest of a long movie when the user has already left the player.
+func (j *playbackJob) encode(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd) error {
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		tick := time.NewTicker(4 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-done:
+				return
+			case <-tick.C:
+				if closing.Load() || time.Since(time.UnixMilli(j.seen.Load())) > 32*time.Second {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	scanner := bufio.NewScanner(out)
+	for scanner.Scan() {
+		if value, ok := strings.CutPrefix(scanner.Text(), "out_time_us="); ok {
+			if us, e := strconv.ParseInt(value, 10, 64); e == nil && us >= 0 {
+				j.through.Store(us / 1000)
+			}
+		}
+	}
+	if scanner.Err() != nil {
+		cancel()
+	}
+	return cmd.Wait()
+}
 
 func (d *Drive) stream(w http.ResponseWriter, r *http.Request, path, id string) {
 	h := r.URL.Query().Get("h")
@@ -166,22 +226,36 @@ func (d *Drive) stream(w http.ResponseWriter, r *http.Request, path, id string) 
 		bad(w, 404)
 		return
 	}
-	if x, ok := transcoding.Load(file); ok {
-		if x.(int) < 0 {
-			transcoding.Delete(file)
-			send(w, map[string]int{"Size": -1})
-			return
+	if value, ok := transcoding.Load(file); ok {
+		job := value.(*playbackJob)
+		job.update(w)
+		if job.failed.Load() {
+			transcoding.CompareAndDelete(file, job)
 		}
-		send(w, map[string]int{"Size": 0})
 		return
 	}
 	select {
 	case d.encode <- struct{}{}:
 	default:
-		send(w, map[string]int{"Size": 0})
+		send(w, map[string]any{"Size": 0, "Queued": true})
 		return
 	}
-	transcoding.Store(file, 1)
+	// An earlier worker may have completed just before the slot became available.
+	if st, e := os.Stat(file); e == nil && st.Size() > 0 {
+		<-d.encode
+		send(w, map[string]any{"Size": st.Size()})
+		return
+	}
+	job := &playbackJob{}
+	if meta, e := os.ReadFile(filepath.Join(d.root, "Thumbs", id+".ms")); e == nil && len(meta) < 16 {
+		job.total, _ = strconv.ParseInt(strings.TrimSpace(string(meta)), 10, 64)
+	}
+	job.seen.Store(time.Now().UnixMilli())
+	if value, loaded := transcoding.LoadOrStore(file, job); loaded {
+		<-d.encode
+		value.(*playbackJob).update(w)
+		return
+	}
 	go func() {
 		defer func() { <-d.encode }()
 		tmp := file + ".partial"
@@ -189,13 +263,20 @@ func (d *Drive) stream(w http.ResponseWriter, r *http.Request, path, id string) 
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Minute)
 		defer cancel()
 		scale := "scale=w='min(iw," + map[string]string{"1080": "1920", "720": "1280", "480": "854"}[h] + ")':h='min(ih," + h + ")':force_original_aspect_ratio=decrease:force_divisible_by=2"
-		cmd := exec.CommandContext(ctx, d.encoder(), "-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm,avi,mpegts,mpeg,flv,asf", "-i", path, "-vf", scale, "-threads", "2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-f", "mp4", tmp)
+		cmd := exec.CommandContext(ctx, d.encoder(), "-nostdin", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y", "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm,avi,mpegts,mpeg,flv,asf", "-i", path, "-vf", scale, "-threads", "2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-f", "mp4", tmp)
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-		if cmd.Run() != nil || missing(path) || os.Rename(tmp, file) != nil {
-			transcoding.Store(file, -1)
+		err := job.encode(ctx, cancel, cmd)
+		if ctx.Err() != nil {
+			transcoding.CompareAndDelete(file, job)
 			return
 		}
-		transcoding.Delete(file)
+		st, statErr := os.Stat(tmp)
+		if err != nil || statErr != nil || st.Size() <= 0 || missing(path) || os.Rename(tmp, file) != nil {
+			job.failed.Store(true)
+			time.AfterFunc(time.Minute, func() { transcoding.CompareAndDelete(file, job) })
+			return
+		}
+		transcoding.CompareAndDelete(file, job)
 	}()
 	send(w, map[string]int{"Size": 0})
 }

@@ -45,12 +45,53 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
     final HandlerThread mediaThread=new HandlerThread("TaoDrive-player");
     Handler media;
     Queue queue;
+    PlayerPages pages;
     int index,duration,position,videoW,videoH;
     boolean video,active,surfaceReady,ready,dragging,playing,completed,paused,error;
     volatile int generation;
     LinearLayout topBar,bottomBar;
     boolean immersive;
-    int height;
+    int height,mode;
+    boolean playlistOpen;
+    // Continue and repeat are opt-in for this playback session only.
+    final Runnable advance=()->{
+        if(!active||!ready||!completed||error||playlistOpen||pages.motion!=null||pages.offset!=0)return;
+        if(mode==2)togglePlay();
+        else if(mode==1&&index+1<queue.clips.size())step(1);
+    };
+    String modeName(){return mode==1?"顺序连播":mode==2?"单条循环":"播完停止";}
+    void playlist(){
+        if(queue==null||pages.motion!=null||playlistOpen)return;
+        ui.removeCallbacks(advance);
+        playlistOpen=true;
+        int count=queue.clips.size();
+        String[] rows=new String[count];
+        for(int i=0;i<count;i++)rows[i]=(i+1)+"  "+queue.clips.get(i).name;
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this)
+            .setTitle("播放列表  ·  "+modeName())
+            .setSingleChoiceItems(rows,index,(d,i)->{
+                d.dismiss();
+                if(!active||i==index)return;
+                pages.reset();
+                if(Math.abs(i-index)==1)step(i-index);
+                else{pages.incoming=null;pages.incomingId="";switchClip(i-index);pages.bind();}
+            }).setNegativeButton("关闭",null).setNeutralButton("播放方式",(d,i)->chooseMode()).create();
+        dialog.setOnDismissListener(d->{playlistOpen=false;});
+        dialog.show();
+        dialog.getListView().setSelection(Math.max(0,index-2));
+    }
+    void chooseMode(){
+        ui.removeCallbacks(advance);
+        android.app.AlertDialog dlg=new android.app.AlertDialog.Builder(this).setTitle("仅本次播放 · 连播会使用网络")
+            .setSingleChoiceItems(new String[]{"播完停止","按列表连播至末尾","单条循环"},mode,(d,i)->{
+                mode=i;d.dismiss();updateCounter();
+                if(completed&&mode!=0)ui.postDelayed(advance,500);
+            }).setNegativeButton("取消",null).create();
+        dlg.show();
+    }
+    void updateCounter(){
+        counter.setText("列表 "+(index+1)+"/"+queue.clips.size()+"  ▾   ·   "+modeName()+"  ·  "+size(clip().size));
+    }
     float speed=1f;
     TextView speedKey,qualityKey;
     final Runnable hideTip=()->{if(ready&&!error&&playing)message(video?"":"正在播放音频");};
@@ -113,6 +154,7 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
     }
     void jump(int offset){
         if(!ready)return;
+        ui.removeCallbacks(advance);
         int at=Math.min(Math.max(0,position+offset),Math.max(0,duration-100)),ticket=generation;
         position=at;seek.setProgress(at);completed=false;
         media.post(()->{if(ticket==generation&&player!=null)try{player.seekTo(at,MediaPlayer.SEEK_CLOSEST);}catch(Exception ignored){}});
@@ -136,6 +178,7 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
                     speed=VelocityTracker.obtain();
                 }
                 if(speed!=null)speed.addMovement(ev);
+                if(ev.getActionMasked()==MotionEvent.ACTION_DOWN)ui.removeCallbacks(advance);
                 taps.onTouchEvent(ev);
                 float dx=ev.getX()-x,dy=ev.getY()-y;
                 switch(ev.getActionMasked()){
@@ -175,13 +218,59 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
         });
     }
     volatile RemoteMedia source;
+    volatile MediaRead preparation;
+    java.util.concurrent.Future<?> preparing;
+    final java.util.concurrent.ExecutorService conversions=java.util.concurrent.Executors.newSingleThreadExecutor();
+    boolean transitioning;
+    int networkRetries;
+    final Runnable attemptAgain=()->{if(active&&error&&surfaceReady&&pages.motion==null)load();};
+    void revealScreen(){
+        if(poster.getVisibility()!=View.VISIBLE||transitioning||error)return;
+        transitioning=true;
+        int shown=generation;
+        poster.animate().alpha(0).setDuration(145).withEndAction(()->{
+            if(generation==shown){poster.setVisibility(View.GONE);transitioning=false;}
+        }).start();
+    }
+    void prepareClip(Clip item,int ticket,int quality,java.util.function.LongConsumer start){
+        if(quality==0){start.accept(item.size);return;}
+        message("NAS 正在准备 "+quality+"P 副本…\n可点原画直接播放");
+        MediaRead poll=new MediaRead(0,8000,false);preparation=poll;
+        preparing=conversions.submit(()->{
+            try{
+                int errors=0;
+                while(ticket==generation){
+                    poll.checkOpen();
+                    String path="/stream?id="+item.id+"&h="+quality+"&prepare=1";
+                    byte[] data;
+                    try{data=link.request(path,null,0,0,poll);errors=0;}
+                    catch(IOException transientError){
+                        poll.checkOpen();
+                        if(++errors>2)throw transientError;
+                        post(ticket,()->message("正在重新连接转码任务…"));
+                        Thread.sleep(1000);continue;
+                    }
+                    JSONObject response=new JSONObject(new String(data,"UTF-8"));
+                    long bytes=response.getLong("Size");
+                    if(bytes<0)throw new IOException("转码失败");
+                    if(bytes>0){if(ticket==generation)start.accept(bytes);return;}
+                    long done=Math.max(0,response.optLong("Through")),total=response.optLong("Duration");
+                    String progress=response.optBoolean("Queued")?"正在排队":total>0?
+                        Math.min(99L,done*100/total)+"%":done>0?"已处理 "+VideoCovers.time(done):"正在准备";
+                    post(ticket,()->message("NAS 转码 "+quality+"P  ·  "+progress+"\n可点原画直接播放"));
+                    Thread.sleep(1250);
+                }
+            }catch(Exception e){post(ticket,()->{
+                failed(ticket);
+                post(ticket,()->message("当前画质暂时不可用\n可切换原画，或点按重试"));
+            });}
+        });
+    }
     MediaPlayer player; // touched only on the media thread
     Link link;
-    SharedPreferences prefs;
     FrameLayout area;
     TextureView screen;
     Surface textureSurface;
-    PlayerPages pages;
     TextView orientationKey,lockKey;
     ImageView poster;
     TextView title,counter,status,play,previous,next,elapsed,end,tip;
@@ -196,7 +285,6 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
             link=new Link(this,null);
             if(!link.pin.equals(in.getStringExtra("pin")))throw new IllegalStateException();
         }catch(Exception e){toast("配对信息已变更，请重新打开");finish();return;}
-        prefs=getSharedPreferences(link.member.isEmpty()?"player-resume":"player-resume-"+link.pin,0);
         queue=pending;
         video=in.getBooleanExtra("video",true);
         if(queue==null||!queue.token.equals(in.getStringExtra("queue"))){
@@ -206,6 +294,7 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
         }else index=state==null?in.getIntExtra("index",0):state.getInt("index");
         position=state==null?resumeAt():state.getInt("position");
         paused=state!=null&&state.getBoolean("paused");
+        if(state!=null){mode=state.getInt("mode");speed=state.getFloat("speed",1f);height=state.getInt("height");}
         getWindow().setStatusBarColor(0xff101b1b);getWindow().setNavigationBarColor(0xff101b1b);
         mediaThread.start();media=new Handler(mediaThread.getLooper());
         LinearLayout page=col(null);page.setBackgroundColor(0xff101b1b);
@@ -215,6 +304,8 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
         LinearLayout center=col(top);weight(center);pad(center,6,3);
         title=shortText(bold(center,"",14,Color.WHITE));title.setGravity(Gravity.CENTER);
         gap(center,3);counter=txt(center,"",12,0xffaeccc4);counter.setGravity(Gravity.CENTER);
+        counter.setSingleLine();counter.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        center.setOnClickListener(v->playlist());center.setContentDescription("查看播放列表和播放方式");
         control(top,"更多",v->{result(true);finish();});
         area=new FrameLayout(this);area.setBackgroundColor(Color.BLACK);
         page.addView(area,params(MATCH,0));weight(area);
@@ -251,7 +342,7 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
         end=txt(line,"00:00",12,Color.WHITE);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar s,int value,boolean user){if(user)elapsed.setText(clock(value));}
-            public void onStartTrackingTouch(SeekBar s){dragging=true;}
+            public void onStartTrackingTouch(SeekBar s){dragging=true;ui.removeCallbacks(advance);}
             public void onStopTrackingTouch(SeekBar s){
                 dragging=false;if(!ready)return;
                 int target=position=s.getProgress(),ticket=generation;
@@ -264,13 +355,16 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
         play=control(bar,"缓冲中",v->togglePlay());weight(play);play.setBackground(touch(0xff14564a,20));
         next=control(bar,video?"下一个":"下一首",v->step(1));weight(next);
         setContentView(page);labels();orientationLabels();pages.bind();
+        speedKey.setText(speed==1?"1×":speed+"×");
+        if(qualityKey!=null)qualityKey.setText(height==0?"原画":height+"P");
+        if(state!=null&&state.getBoolean("immersive"))full(true);
     }
     TextView control(LinearLayout p,String s,View.OnClickListener f){
         TextView b=action(p,s,f);b.setTextColor(0xffb2f2df);pad(b,9,8);return b;
     }
     void labels(){
         title.setText(clip().name);
-        counter.setText((index+1)+" / "+queue.clips.size()+"  ·  "+size(clip().size));
+        updateCounter();
         previous.setEnabled(index>0);next.setEnabled(index+1<queue.clips.size());
         previous.setAlpha(previous.isEnabled()?1:.35f);next.setAlpha(next.isEnabled()?1:.35f);
         tip.setText(queue.clips.size()>1?"左右滑动切换 · 双击跳转 · 左亮度右音量":"轻点画面播放或暂停");
@@ -285,7 +379,7 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
         pages.settle(delta);
     }
     void switchClip(int delta){
-        remember();index+=delta;paused=false;position=resumeAt();labels();load();
+        remember();networkRetries=0;index+=delta;paused=false;position=resumeAt();labels();load();
     }
     void fit(){
         if(videoW<=0||videoH<=0||area.getWidth()==0||area.getHeight()==0)return;
@@ -300,7 +394,8 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
         message(video?(now?"":completed?"播放完毕":"已暂停"):(now?"正在播放音频":"已暂停"));
     }
     void togglePlay(){
-        if(error){paused=false;load();return;}
+        ui.removeCallbacks(advance);
+        if(error){networkRetries=0;paused=false;load();return;}
         if(!ready)return;
         int ticket=generation;
         boolean start=!playing,replay=completed;
@@ -323,7 +418,7 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
         if(ticket!=generation||mp!=player)return;
         try{
             int pos=mp.getCurrentPosition();
-            post(ticket,()->{if(!dragging&&!completed&&ready){position=pos;elapsed.setText(clock(pos));seek.setProgress(pos);}});
+            post(ticket,()->{if(!dragging&&!completed&&ready){if(pos>position+300)networkRetries=0;position=pos;elapsed.setText(clock(pos));seek.setProgress(pos);}});
             media.postDelayed(()->sample(ticket,mp),500);
         }catch(Exception ignored){}
     }
@@ -345,49 +440,62 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
         final boolean start=!paused;
         videoW=videoH=duration=0;completed=error=dragging=false;
         seek.setEnabled(false);seek.setProgress(0);elapsed.setText(clock(resume));end.setText("–:––");
-        play.setText("缓冲中");message("正在缓冲…");poster.setImageBitmap(item.id.equals(pages.incomingId)?pages.incoming:VideoCovers.rendered.get(key()));poster.setVisibility(View.VISIBLE);
+        play.setText("缓冲中");message("正在缓冲…");
+        poster.animate().cancel();transitioning=false;poster.setAlpha(1f);
+        Bitmap quick=item.id.equals(pages.incomingId)?pages.incoming:null;
+        if(quick==null)quick=VideoCovers.rendered.get(key());
+        poster.setImageBitmap(quick);poster.setVisibility(View.VISIBLE);seek.setSecondaryProgress(0);
         final Surface surface=textureSurface;
-        media.post(()->{
+        final String key=link.pin+"-"+item.id;
+        if(video&&quick==null)pages.background.submit(()->{
+            Bitmap bmp=CloudThumbs.readVideo(this,key);
+            if(bmp!=null)post(ticket,()->{if(!ready&&poster.getVisibility()==View.VISIBLE)poster.setImageBitmap(bmp);});
+        });
+        prepareClip(item,ticket,quality,bytes->media.post(()->{
             if(ticket!=generation)return;
             try{
-                String key=link.pin+"-"+item.id;
-                Bitmap cover=video?CloudThumbs.readVideo(this,key):null;
-                if(cover!=null)post(ticket,()->poster.setImageBitmap(cover));
-                if(ticket!=generation)return;
-                long bytes=item.size;
-                if(quality!=0){
-                    post(ticket,()->message("NAS 正在准备 "+quality+"P 副本…\n可点原画直接播放"));
-                    while(ticket==generation){
-                        org.json.JSONObject response=new org.json.JSONObject(link.get("/stream?id="+item.id+"&h="+quality+"&prepare=1"));
-                        bytes=response.getLong("Size");if(bytes<0)throw new IOException("转码失败");
-                        if(bytes>0)break;
-                        Thread.sleep(1250);
-                    }
-                    if(ticket!=generation)return;
-                }
                 RemoteMedia src=new RemoteMedia(link,item.id,bytes,false).variant(item.id,quality);source=src;
                 if(ticket!=generation){src.close();return;}
                 MediaPlayer mp=player=new MediaPlayer();
                 mp.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(video?AudioAttributes.CONTENT_TYPE_MOVIE:AudioAttributes.CONTENT_TYPE_MUSIC).build());
                 mp.setSurface(surface);
-                mp.setOnErrorListener((p,a,b)->{failed(ticket);return true;});
+                mp.setOnErrorListener((p,a,b)->{
+                    if(b==MediaPlayer.MEDIA_ERROR_IO||b==MediaPlayer.MEDIA_ERROR_TIMED_OUT){
+                        post(ticket,()->{
+                            if(!active||error)return;
+                            if(networkRetries++==0&&!paused){
+                                error=true;ready=playing=false;area.setKeepScreenOn(false);
+                                play.setText("重试");message("网络暂时中断，正在接续播放…");
+                                ui.postDelayed(attemptAgain,1300);
+                            }else failed(ticket);
+                        });
+                    }else failed(ticket);
+                    return true;
+                });
+                mp.setOnBufferingUpdateListener((p,pct)->post(ticket,()->{
+                    if(ready)seek.setSecondaryProgress((int)((long)duration*Math.max(0,Math.min(pct,100))/100));
+                }));
                 mp.setOnVideoSizeChangedListener((p,w,h)->post(ticket,()->{videoW=w;videoH=h;fit();}));
                 mp.setOnInfoListener((p,what,arg)->{
                     post(ticket,()->{
                         if(error)return;
                         if(what==MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START){
-                            poster.setVisibility(View.GONE);
-                            if(video&&cover==null)ui.postDelayed(()->captureFrame(ticket,key),450);
+                            revealScreen();
+                            if(video&&poster.getDrawable()==null)ui.postDelayed(()->captureFrame(ticket,key),450);
                         }
-                        if(what==MediaPlayer.MEDIA_INFO_BUFFERING_START&&playing)message("正在缓冲…");
+                        if(what==MediaPlayer.MEDIA_INFO_BUFFERING_START&&playing)message("正在缓冲 · "+link.route());
                         if(what==MediaPlayer.MEDIA_INFO_BUFFERING_END&&playing)message(video?"":"正在播放音频");
                     });
                     return false;
                 });
                 mp.setOnCompletionListener(p->post(ticket,()->{
                     if(error)return;
-                    completed=true;position=0;elapsed.setText(clock(duration));seek.setProgress(duration);state(false);remember();
+                    completed=true;paused=true;position=0;elapsed.setText(clock(duration));seek.setProgress(duration);state(false);remember();
+                    if(mode==2||mode==1&&index+1<queue.clips.size()){
+                        message(mode==2?"即将重复播放":"即将播放下一条");
+                        ui.removeCallbacks(advance);ui.postDelayed(advance,850);
+                    }
                 }));
                 mp.setOnPreparedListener(p->{
                     if(ticket!=generation||p!=player)return;
@@ -411,12 +519,15 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
                 mp.setDataSource(src);
                 if(ticket==generation)mp.prepareAsync();
             }catch(Exception e){failed(ticket);}
-        });
+        }));
     }
     void stopStream(){
+        ui.removeCallbacks(advance);ui.removeCallbacks(hideTip);ui.removeCallbacks(attemptAgain);
         generation++;
         ready=playing=false;
         if(area!=null)area.setKeepScreenOn(false);
+        MediaRead previous=preparation;preparation=null;if(previous!=null)previous.cancel();
+        if(preparing!=null){preparing.cancel(true);preparing=null;}
         RemoteMedia old=source;if(old!=null)old.cancel();
         if(media!=null)media.post(()->{
             RemoteMedia src=source;source=null;
@@ -424,33 +535,25 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
             if(player!=null){player.release();player=null;}
         });
     }
-    // Keep only the most recent 64 unfinished positions, scoped to the paired NAS.
     int resumeAt(){
         if(!video)return 0;
-        try{
-            JSONArray a=new JSONArray(prefs.getString("recent","[]"));
-            for(int i=0;i<a.length();i++){
-                JSONObject o=a.getJSONObject(i);if(key().equals(o.optString("key")))return o.optInt("ms");
-            }
-        }catch(Exception ignored){}
-        return 0;
+        PlaybackHistory.Mark m=PlaybackHistory.load(this,link).get(clip().id);
+        return m==null?0:m.at;
     }
     void remember(){
-        if(!video||prefs==null||duration<=0)return;
-        try{
-            JSONArray a=new JSONArray(prefs.getString("recent","[]")),out=new JSONArray();
-            if(!completed&&position>5000&&duration-position>4000)out.put(new JSONObject().put("key",key()).put("ms",position));
-            for(int i=0;i<a.length()&&out.length()<64;i++){
-                JSONObject o=a.getJSONObject(i);if(!key().equals(o.optString("key")))out.put(o);
-            }
-            prefs.edit().putString("recent",out.toString()).apply();
-        }catch(Exception ignored){}
+        if(!video||link==null||queue==null||duration<=0)return;
+        PlaybackHistory.save(this,link,clip().id,position,duration,completed);
     }
-    protected void onResume(){super.onResume();active=true;if(surfaceReady)load();}
+    protected void onResume(){
+        super.onResume();
+        if(Privacy.enabled(this)&&((Privacy)getApplication()).locked)return;
+        active=true;if(surfaceReady)load();
+    }
     protected void onPause(){active=false;if(pages!=null)pages.reset();remember();stopStream();super.onPause();}
     protected void onSaveInstanceState(Bundle out){
         super.onSaveInstanceState(out);
         if(queue==null)return;
+        out.putInt("mode",mode);out.putFloat("speed",speed);out.putInt("height",height);out.putBoolean("immersive",immersive);
         out.putInt("index",index);out.putInt("position",position);out.putBoolean("paused",paused);
         out.putString("id",clip().id);out.putString("name",clip().name);out.putLong("size",clip().size);
     }
@@ -459,7 +562,7 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
     }
     public void onSurfaceTextureSizeChanged(SurfaceTexture texture,int w,int h){fit();}
     public void onSurfaceTextureUpdated(SurfaceTexture texture){
-        if(ready&&video&&poster.getVisibility()==View.VISIBLE)poster.setVisibility(View.GONE);
+        if(ready&&video&&poster.getVisibility()==View.VISIBLE)revealScreen();
     }
     public boolean onSurfaceTextureDestroyed(SurfaceTexture texture){
         surfaceReady=false;stopStream();releaseSurface();return true;
@@ -471,6 +574,7 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
     protected void onDestroy(){
         stopStream();ui.removeCallbacksAndMessages(null);
         if(pages!=null)pages.close();
+        conversions.shutdownNow();
         if(screen!=null)screen.setSurfaceTextureListener(null);
         releaseSurface();
         if(media!=null)mediaThread.quitSafely();
