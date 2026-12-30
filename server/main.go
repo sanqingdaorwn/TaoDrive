@@ -29,6 +29,8 @@ import (
 	"time"
 )
 
+const serviceBuild = 18
+
 type Item struct {
 	ID   string
 	Name string
@@ -164,7 +166,7 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			d.page(w, r)
 			return
 		case "/addresses":
-			send(w, map[string]any{"hosts": addresses(d.port), "version": 17})
+			send(w, map[string]any{"hosts": addresses(d.port), "version": serviceBuild})
 			return
 		case "/updates":
 			d.updates(w, r)

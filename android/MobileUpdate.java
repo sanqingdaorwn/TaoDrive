@@ -15,7 +15,7 @@ import org.json.JSONObject;
 
 /** One authenticated, resumable APK at a time per installed application. */
 final class MobileUpdate {
-    static final int RELEASE=17;
+    static final int RELEASE=18;
     static final Object lock=new Object();
     final Main a;
     final Link link;
@@ -31,8 +31,17 @@ final class MobileUpdate {
     static String channel(Link link){
         return link.ctx.getPackageName().equals("cn.taodrive")?"stable":"preview";
     }
+    static String installed(Link link){
+        try{return link.ctx.getPackageManager().getPackageInfo(link.ctx.getPackageName(),0).versionName;}
+        catch(Exception e){return "构建 "+RELEASE;}
+    }
+    static String branch(Link link){return channel(link).equals("stable")?"正式版":"预览版";}
     static JSONObject query(Link link)throws Exception{
-        return new JSONObject(link.get("/updates?channel="+channel(link)));
+        try{return new JSONObject(link.get("/updates?channel="+channel(link)));}
+        catch(IllegalStateException e){
+            if(String.valueOf(e.getMessage()).startsWith("NAS HTTP 503"))throw new IOException("NAS 上的"+branch(link)+"安装包或发布记录不完整，请在管理中心重新发布");
+            throw e;
+        }
     }
     MobileUpdate(Main owner,Link source,JSONObject info)throws Exception{
         a=owner;link=source;channel=channel(link);code=info.getInt("Version");
@@ -47,7 +56,11 @@ final class MobileUpdate {
             JSONObject v=query(nas);
             int ver=v.getInt("Version");
             Spaces.db(a).edit().putInt("new."+nas.pin,ver).apply();
-            if(ver<=RELEASE)return "当前渠道暂无更新";
+            String current=branch(nas)+" "+installed(nas);
+            if(ver==0)return current+" · 这台 NAS 暂未发布该渠道的安装包";
+            if(!a.getPackageName().equals(v.optString("Package")))throw new IOException("NAS 发布渠道不匹配，请检查更新管理");
+            if(ver<RELEASE)return current+" · NAS 提供的版本更早，保留现有版本";
+            if(ver==RELEASE)return current+" · 已是此 NAS 上的最新版本";
             MobileUpdate update=new MobileUpdate(a,nas,v);
             a.ui.post(()->{if(a.live()&&a.visible&&a.link==nas)update.offer();});
             return "";
@@ -58,14 +71,37 @@ final class MobileUpdate {
     String title(){return (channel.equals("stable")?"正式版 ":"预览版 ")+name+"  ·  "+code;}
     void offer(){
         long found=part().length();
-        String text="安装包 "+Main.size(length)+(found>0&&found<=length?"    已下载 "+Main.size(found):"")+
+        String text="当前 "+installed(link)+"    →    "+name+"\n安装包 "+Main.size(length)+(found>0&&found<=length?"    已下载 "+Main.size(found):"")+
           "\n\n更新说明\n"+notes+"\n\n从当前 NAS 直连下载，核对安装包后由安卓系统确认安装。";
-        new AlertDialog.Builder(a).setTitle(title()).setMessage(text).setNegativeButton("稍后",null)
-            .setPositiveButton(found==length?"校验并安装":found>0&&found<length?"继续下载":"下载更新",(d,i)->begin()).show();
+        AlertDialog.Builder offer=new AlertDialog.Builder(a).setTitle(title()).setMessage(text).setNegativeButton("稍后",null)
+            .setPositiveButton(found==length?"校验并安装":found>0&&found<length?"继续下载":"下载更新",(d,i)->begin(false));
+        if(Build.VERSION.SDK_INT>=29)offer.setNeutralButton("仅保存 APK",(d,i)->begin(true));
+        offer.show();
     }
-    void begin(){
+    static boolean transferring(){return Transfers.running||SyncJob.active.get()>0;}
+    void install(Uri uri){
+        if(!a.live()||!a.visible||link!=a.link||paused)return;
+        if(transferring()){a.toast("安装包已校验，请等上传结束后再次检查更新");return;}
+        try{
+            if(!a.getPackageManager().canRequestPackageInstalls()){
+                new AlertDialog.Builder(a).setTitle("安装包已校验")
+                    .setMessage("安卓需要你允许此应用发起安装。返回后再次点「检查更新」，已下载的安装包可以复用。也可取消并保留当前版本。")
+                    .setNegativeButton("暂不安装",null)
+                    .setPositiveButton("查看系统设置",(d,i)->{
+                        try{a.startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+a.getPackageName())));}
+                        catch(Exception denied){a.toast("请在系统设置中管理安装应用的权限");}
+                    }).show();
+                return;
+            }
+            Intent intent=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,VerifiedApk.MIME)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            intent.setClipData(ClipData.newRawUri("TaoDrive",uri));
+            a.startActivity(intent);
+        }catch(Exception e){a.toast(Build.VERSION.SDK_INT>=29?"无法启动安装器，可选「仅保存 APK」后手动安装":"系统未允许安装，请使用对应版本的安装包");}
+    }
+    void begin(boolean save){
         if(a.busy||!a.live()||link!=a.link)return;
-        if(Build.VERSION.SDK_INT<29){a.toast("Android 10 以下请手动安装对应 APK");return;}
+        if(!save&&transferring()){a.toast("请等当前传输结束后再安装更新");return;}
         LinearLayout box=a.col(null);a.pad(box,23,12);
         amount=a.txt(box,"准备下载…",14,DriveUi.INK);
         bar=new ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal);bar.setMax(1000);
@@ -82,15 +118,13 @@ final class MobileUpdate {
                 synchronized(lock){
                     File f=download();
                     guard();verify(f);guard();
-                    Uri uri=saveApk(f);
-                    a.ui.post(()->{
-                        if(!a.live()||!a.visible||link!=a.link||paused)return;
-                        try{a.startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));}
-                        catch(Exception ex){a.toast("请在系统下载目录打开 APK 确认安装");}
-                    });
+                    if(save){guard();saveApk(f);}
+                    else{
+                        Uri uri=VerifiedApk.uri(a,f);
+                        guard();a.ui.post(()->install(uri));
+                    }
                 }
-                return "已保存到下载目录";
+                return save?"已保存到下载目录":"";
             }catch(InterruptedIOException stopped){return "更新已暂停，重新检查可继续";}
             finally{a.ui.post(()->{if(dialog.isShowing()&&a.live())dialog.dismiss();});}
         },false);
@@ -129,6 +163,8 @@ final class MobileUpdate {
                 if(offset>0){u.setRequestProperty("Range","bytes="+offset+"-");u.setRequestProperty("If-Range",etag);}
                 int response=u.getResponseCode();
                 if(response==412||response==404)throw new IllegalStateException("NAS 更新包已变化，请重新检查");
+                if(response==401||response==403)throw new IllegalStateException("连接授权已失效，请检查配对");
+                if(response==503)throw new IllegalStateException("NAS 暂时无法提供安装包，已保留下载进度");
                 if(!etag.equals(u.getHeaderField("ETag")))throw new IllegalStateException("包标识不匹配，请重新检查更新");
                 if(response==200)offset=0;
                 else if(response!=206||!("bytes "+offset+"-"+(length-1)+"/"+length).equals(u.getHeaderField("Content-Range")))
@@ -161,12 +197,14 @@ final class MobileUpdate {
         }
         if(f.length()!=length||!Link.hex(digest.digest()).equals(sha)){f.delete();throw new IOException("文件校验失败，请重新下载");}
         PackageManager pm=a.getPackageManager();
-        int flags=PackageManager.GET_SIGNING_CERTIFICATES;
+        boolean modern=Build.VERSION.SDK_INT>=28;
+        int flags=modern?PackageManager.GET_SIGNING_CERTIFICATES:PackageManager.GET_SIGNATURES;
         PackageInfo next=pm.getPackageArchiveInfo(f.getAbsolutePath(),flags),cur=pm.getPackageInfo(a.getPackageName(),flags);
+        Signature[] previous=modern?(cur.signingInfo==null?null:cur.signingInfo.getApkContentsSigners()):cur.signatures;
+        Signature[] incoming=next==null?null:modern?(next.signingInfo==null?null:next.signingInfo.getApkContentsSigners()):next.signatures;
         if(next==null||!a.getPackageName().equals(next.packageName)||!name.equals(next.versionName)||
-           next.getLongVersionCode()!=code||cur.getLongVersionCode()>=code||next.signingInfo==null||cur.signingInfo==null||
-           next.signingInfo.getApkContentsSigners().length==0||
-           !Arrays.equals(next.signingInfo.getApkContentsSigners(),cur.signingInfo.getApkContentsSigners())){
+           (modern?next.getLongVersionCode():next.versionCode)!=code||(modern?cur.getLongVersionCode():cur.versionCode)>=code||
+           incoming==null||incoming.length==0||!Arrays.equals(incoming,previous)){
             f.delete();throw new IOException("应用签名、包名或版本不匹配，已拒绝安装");
         }
     }

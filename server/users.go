@@ -51,6 +51,7 @@ type directoryView struct {
 }
 type accounts struct {
 	sync.RWMutex
+	admission sync.RWMutex
 	root, pin string
 	local     bool
 	entries   map[string]*account
@@ -75,6 +76,12 @@ func (d *Drive) credential() string {
 }
 func (a *accounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if !a.admission.TryRLock() {
+		w.Header().Set("Retry-After", "5")
+		bad(w, 503)
+		return
+	}
+	defer a.admission.RUnlock()
 	bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	uid := "owner"
 	if left, right, found := strings.Cut(bearer, "."); found {

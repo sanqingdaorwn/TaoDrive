@@ -89,7 +89,7 @@ func (d *Drive) inspectFiles() {
 	}
 	j := &d.check
 	j.mu.Lock()
-	if j.active || j.auditing {
+	if closing.Load() || j.active || j.auditing {
 		j.mu.Unlock()
 		log.Print("副本检查正在运行")
 		return

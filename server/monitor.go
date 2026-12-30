@@ -92,7 +92,7 @@ func (d *Drive) begin(server *http.Server) {
 			if i%12 == 0 {
 				disks = d.storage.Dashboard()
 			}
-			if e := enc.Encode(map[string]any{"DiskHealth": d.storage.Health(), "Accounts": d.users.snapshot(), "Port": d.port, "Devices": d.members(), "Rx": m.rx.Load(), "Tx": m.tx.Load(), "Files": m.count.Load(), "Bytes": m.size.Load(), "Covers": m.created.Load(), "Weekly": m.weekly.Load(), "Checking": m.busy.Load(), "Audit": m.audit.Load(), "Alert": m.alert.Load(), "Storage": disks, "Busy": d.storage.Active(), "Encoder": d.encoder() != ""}); e != nil {
+			if e := enc.Encode(map[string]any{"PatchReady": true, "Build": serviceBuild, "Transfers": heavyRequests.Load(), "DiskHealth": d.storage.Health(), "Accounts": d.users.snapshot(), "Port": d.port, "Devices": d.members(), "Rx": m.rx.Load(), "Tx": m.tx.Load(), "Files": m.count.Load(), "Bytes": m.size.Load(), "Covers": m.created.Load(), "Weekly": m.weekly.Load(), "Checking": m.busy.Load(), "Audit": m.audit.Load(), "Alert": m.alert.Load(), "Storage": disks, "Busy": d.storage.Active(), "Encoder": d.encoder() != ""}); e != nil {
 				return
 			}
 			time.Sleep(time.Second)
@@ -152,6 +152,14 @@ func (d *Drive) begin(server *http.Server) {
 				} else {
 					log.Print(e)
 				}
+			case "update-stop":
+				if !d.beginUpdate() {
+					log.Print("TAO_PATCH_BUSY 传输、核验或维护尚未结束，更新已取消")
+					continue
+				}
+				server.Shutdown(context.Background())
+				close(m.stopped)
+				return
 			case "stop":
 				if d.storage.Active() || m.busy.Load() {
 					log.Print("备份或核验尚未结束，请完成后退出")
@@ -164,4 +172,43 @@ func (d *Drive) begin(server *http.Server) {
 			}
 		}
 	}()
+}
+
+// Local console only. No running upload, restore or replica check may be
+// stopped by a patch. A failed reservation leaves the old service usable.
+func (d *Drive) beginUpdate() bool {
+	a := d.users
+	if a == nil || closing.Load() || heavyRequests.Load() > 0 ||
+		time.Now().UnixMilli()-lastDemand.Load() < 2500 || !a.admission.TryLock() {
+		return false
+	}
+	accepted := false
+	defer func() {
+		if !accepted {
+			a.admission.Unlock()
+		}
+	}()
+	if !a.TryRLock() {
+		return false
+	}
+	defer a.RUnlock()
+	if a.busy || d.stats.busy.Load() || heavyRequests.Load() > 0 || time.Now().UnixMilli()-lastDemand.Load() < 2500 {
+		return false
+	}
+	for _, u := range a.entries {
+		j := &u.drive.check
+		if !j.mu.TryLock() {
+			return false
+		}
+		defer j.mu.Unlock()
+		if j.active || j.auditing || j.state.Status == "running" {
+			return false
+		}
+	}
+	if !d.storage.ReserveUpdate() {
+		return false
+	}
+	closing.Store(true)
+	accepted = true
+	return true
 }

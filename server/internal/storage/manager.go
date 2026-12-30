@@ -511,3 +511,16 @@ func (m *Manager) Expand(letter string) error {
 	}
 	return pool.Add(letter, v.Serial, id)
 }
+
+// Called only on the final path into a process shutdown. Hold the same
+// admission lock used by the periodic backup until the old process exits.
+func (m *Manager) ReserveUpdate() bool {
+	if !m.ops.TryLock() {
+		return false
+	}
+	if m.Active() || m.checkingObjects {
+		m.ops.Unlock()
+		return false
+	}
+	return true
+}

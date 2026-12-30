@@ -1,21 +1,23 @@
-# 桃夭云盘 0.9.8 · 传输队列与断点续传
+# 桃夭云盘 0.9.9 · 服务端升级与程序回退
 
-汇总双路上传速度，支持失败清单、单项重试、手动网络限制和下载断线续传。服务端保护未完成分块。
+管理中心新增服务端补丁导入、空闲切换与程序回退。手机明确显示更新渠道与版本，安装前核对内容、包名和签名，Android 10 以上可仅保存 APK。
 
 ## 下载
 
-- `TaoDrive-Windows-0.9.8.zip` 用于Windows NAS 服务端安装。
-- `TaoDrive-patch-0.9.8.zip` 用于更新已有服务端。
-- `TaoDrive-0.9.8.apk` 用于Android 原包名渠道安装。
-- `TaoDrive-0.9.8-preview.apk` 用于独立预览渠道安装。
-- `TaoClient-0.9.8.exe` 用于普通 Windows 电脑访问云盘。
-- `TaoDrive-source-0.9.8.zip` 用于查看或继续开发本版工程。
+- `TaoDrive-Windows-0.9.9.zip` 用于Windows NAS 服务端安装。
+- `TaoDrive-patch-0.9.9.zip` 用于更新已有服务端。
+- `TaoDrive-0.9.9.apk` 用于Android 原包名渠道安装。
+- `TaoDrive-0.9.9-preview.apk` 用于独立预览渠道安装。
+- `TaoClient-0.9.9.exe` 用于普通 Windows 电脑访问云盘。
+- `TaoDrive-source-0.9.9.zip` 用于查看或继续开发本版工程。
 
 ## 安装与升级
 
 全新安装请解压 Windows 服务端，双击「00-一键启动服务端.cmd」，保留 tools。TaoClient 是普通电脑客户端。
 
 手动升级请等待任务结束再退出服务，先保留两个旧 EXE，再把补丁中的两个 EXE 和启动脚本放回原安装目录。保留 TaoVault、TaoUsers、Updates、tools 和全部配置。
+
+已有 0.9.9 或更新管理中心时，可在「管理与维护 → 服务端升级」导入较新的补丁 ZIP，核对来源并确认安装。回退仅切换程序文件。
 
 手机安装包须与原渠道和签名一致。签名冲突时保留原应用。仅在一个渠道开启自动上传。
 

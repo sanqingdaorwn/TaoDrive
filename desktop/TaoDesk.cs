@@ -76,6 +76,7 @@ partial class Desk:Form {
         catch(Exception ex){Log(ex.Message);}
     }
     void ExitServer(){
+        if(queuedPatch!=null){ShowWindow();MessageBox.Show("正在等待服务端升级，请稍候。");return;}
         if(working){ShowWindow();MessageBox.Show("当前备份、恢复或核验仍在进行，请结束后退出。");return;}
         if(server==null||server.HasExited){leaving=true;Close();return;}
         if(MessageBox.Show("退出后手机将无法访问归档，计划备份也会暂停。确认退出？","退出云盘",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
@@ -90,7 +91,8 @@ partial class Desk:Form {
         try{
             var d=json.Deserialize<Dictionary<string,object>>(data);
             var s=Map(d,"Storage");var main=Map(s,"Main");var dest=Map(s,"Target");
-            latest=d;if(!leaving)state.Text="●  运行中  ·  "+S(d,"Port");
+            latest=d;patchBoot=false;
+            if(!leaving&&queuedPatch==null)state.Text="●  运行中  ·  "+S(d,"Port");
             a.Show(main,"暂时无法读取");b.Show(dest,S(s,"Letter")==""?"请在手机上选择硬盘":"备份盘离线");
             var now=DateTime.Now;double seconds=(now-previous).TotalSeconds;
             if(rx>=0&&seconds>.01)rate.Text=String.Format("接收  {0:0.0} MB/s      发送  {1:0.0} MB/s",(N(d,"Rx")-rx)/seconds/1e6,(N(d,"Tx")-tx)/seconds/1e6);
@@ -129,10 +131,10 @@ partial class Desk:Form {
         server=new Process{StartInfo=new ProcessStartInfo(path,"--desktop"){
             WorkingDirectory=home,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8},EnableRaisingEvents=true};
         server.OutputDataReceived+=(s,e)=>{if(e.Data!=null)Dispatch(()=>UpdateInfo(e.Data));};
-        server.ErrorDataReceived+=(s,e)=>{if(e.Data!=null)Dispatch(()=>Log(e.Data));};
-        server.Exited+=(s,e)=>Dispatch(()=>{working=false;if(leaving)Close();else{state.Text="服务已停止";ShowWindow();Log("若原服务已在运行，请先正常退出原服务，再重新打开管理端。");}});
+        server.ErrorDataReceived+=(s,e)=>{if(e.Data!=null)Dispatch(()=>OnServiceMessage(e.Data));};
+        server.Exited+=(s,e)=>Dispatch(()=>OnServiceEnd((Process)s));
         try{server.Start();server.BeginOutputReadLine();server.BeginErrorReadLine();}
-        catch(Exception ex){server=null;state.Text="启动失败";Log(ex.Message);}
+        catch(Exception ex){server=null;state.Text="启动失败";Log(ex.Message);if(patchBoot)Close();}
     }
     void Open(string path){
         if(!File.Exists(path)&&!Directory.Exists(path)){MessageBox.Show("暂未生成此文件。配对码启动后有效 10 分钟，已配对的手机无需再扫码。");return;}
@@ -140,7 +142,7 @@ partial class Desk:Form {
     }
     const string runKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     Desk(bool silent){
-        Text="桃夭云盘 0.9.8  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
+        Text="桃夭云盘 0.9.9  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
         StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
         ClientSize=new Size(890,696);FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
         TextAt(this,"桃夭云盘",26,13,210,43,20,Ink,true);state=TextAt(this,"正在启动…",200,19,170,35,10,Green,true);
@@ -185,7 +187,8 @@ partial class Desk:Form {
     [STAThread] static void Main(string[] args){
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
         bool created;
-        if(args.Length>0&&args[0]=="--replace"){Upgrade(args);return;}
+        if(args.Length>0&&(args[0]=="--replace"||args[0]=="--recover")){Upgrade(args);return;}
+        patchBoot=args.Length==1&&args[0]=="--patch-start";
         using(var mutex=new Mutex(true,@"Local\TaoDriveDesk09"+Port(),out created)){
             if(!created){MessageBox.Show("管理中心已打开，请双击任务栏托盘里的图标。");return;}
             if(Upgrade(args))return;

@@ -3,7 +3,12 @@ $ErrorActionPreference="Stop"
 Push-Location $PSScriptRoot
 try {
     $output=Split-Path $PSScriptRoot -Parent
-    $version="0.9.8"
+    $version="0.9.9"
+    $metadata=[xml](Get-Content -LiteralPath android\AndroidManifest.xml -Raw -Encoding UTF8)
+    $code=[int]$metadata.manifest.GetAttribute("versionCode","http://schemas.android.com/apk/res/android")
+    if($code -lt 1 -or $metadata.manifest.GetAttribute("versionName","http://schemas.android.com/apk/res/android") -ne $version){throw "Android version differs"}
+    $patch=[ordered]@{Version=$code;Name=$version;Desktop=(Get-FileHash -LiteralPath 'release\TaoDesk.exe').Hash.ToLowerInvariant();Server=(Get-FileHash -LiteralPath 'release\TaoDrive.exe').Hash.ToLowerInvariant()}
+    [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'release\TaoPatch.json'),($patch | ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
     $inputs=@{
         "release\TaoDrive.apk"="TaoDrive-$version.apk"
         "release\TaoDrive-$version-preview.apk"="TaoDrive-$version-preview.apk"
@@ -17,7 +22,7 @@ try {
     $common=@("release\00-一键启动服务端.cmd","release\ZXing-LICENSE.txt","release\x-image-LICENSE.txt","release\go-qrcode-LICENSE.txt","release\使用说明.txt","release\存储与备份.txt","release\升级前先读.txt","release\核验归档.cmd")
     $win=@("release\TaoDesk.exe","release\TaoDrive.exe","release\tools","使用与交接.md")+$common
     Compress-Archive -LiteralPath $win -DestinationPath "$output\TaoDrive-Windows-$version.zip" -CompressionLevel Fastest -Force
-    Compress-Archive -LiteralPath "release\TaoDesk.exe","release\TaoDrive.exe","release\00-一键启动服务端.cmd" -DestinationPath "$output\TaoDrive-$version-服务端升级补丁.zip" -CompressionLevel Fastest -Force
+    Compress-Archive -LiteralPath "release\TaoDesk.exe","release\TaoDrive.exe","release\TaoPatch.json","release\00-一键启动服务端.cmd" -DestinationPath "$output\TaoDrive-$version-服务端升级补丁.zip" -CompressionLevel Fastest -Force
     # Preserve relative folders in the source archive.
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zipPath="$output\TaoDrive-source-$version.zip"
