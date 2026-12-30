@@ -1,0 +1,187 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+)
+
+type Catalog struct {
+	sync.Mutex
+	Sources map[string]Source
+	Found   map[string]Derived
+	active  bool
+}
+type Source struct {
+	Folders            []string
+	Media              string
+	Captured, Modified int64
+	GPS                []float64
+}
+type Listed struct {
+	Item
+	Source
+	Derived
+}
+type Incoming struct {
+	ID, Folder, Media  string
+	Captured, Modified int64
+	GPS                []float64
+}
+
+func (d *Drive) loadCatalog() error {
+	c := &d.catalog
+	if c.Sources != nil {
+		return nil
+	}
+	file := filepath.Join(d.root, "Catalog", "index-v1.json")
+	var x struct {
+		Sources map[string]Source
+		Found   map[string]Derived
+	}
+	b, e := os.ReadFile(file)
+	if e == nil {
+		if json.Unmarshal(b, &x) != nil || x.Sources == nil || x.Found == nil {
+			return fmt.Errorf("invalid catalog")
+		}
+	} else if !os.IsNotExist(e) {
+		return e
+	} else {
+		x.Sources = map[string]Source{}
+		x.Found = map[string]Derived{}
+	}
+	c.Sources = x.Sources
+	c.Found = x.Found
+	return nil
+}
+func (d *Drive) saveCatalog(sources map[string]Source) error {
+	dir := filepath.Join(d.root, "Catalog")
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		return e
+	}
+	tmp, e := os.CreateTemp(dir, "write-*.tmp")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(tmp.Name())
+	e = json.NewEncoder(tmp).Encode(struct {
+		Sources map[string]Source
+		Found   map[string]Derived
+	}{sources, d.catalog.Found})
+	if e == nil {
+		e = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); e == nil {
+		e = closeErr
+	}
+	if e != nil {
+		return e
+	}
+	return os.Rename(tmp.Name(), filepath.Join(dir, "index-v1.json"))
+}
+func (d *Drive) recordSources(w http.ResponseWriter, r *http.Request) {
+	var in []Incoming
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024*1024)).Decode(&in) != nil || len(in) > 256 {
+		bad(w, 400)
+		return
+	}
+	for _, row := range in {
+		if !valid.MatchString(row.ID) || len(row.Folder) > 2048 || strings.ContainsAny(row.Folder, "\x00\r\n") || !slices.Contains([]string{"photo", "video", "audio", "file"}, row.Media) {
+			bad(w, 400)
+			return
+		}
+		// Folder names are labels, never paths to open or create on the NAS.
+		if _, e := os.Stat(filepath.Join(d.root, "Archive", row.ID+".data")); e != nil {
+			bad(w, 404)
+			return
+		}
+	}
+	c := &d.catalog
+	c.Lock()
+	defer c.Unlock()
+	if d.loadCatalog() != nil {
+		bad(w, 500)
+		return
+	}
+	next := make(map[string]Source, len(c.Sources)+len(in))
+	for k, v := range c.Sources {
+		next[k] = v
+	}
+	for _, row := range in {
+		s := next[row.ID]
+		name := strings.Trim(row.Folder, "/ ")
+		if name != "" && !slices.Contains(s.Folders, name) && len(s.Folders) < 256 {
+			s.Folders = append(slices.Clone(s.Folders), name)
+		}
+		if s.Media == "" || s.Media == "file" {
+			s.Media = row.Media
+		}
+		if plausible(row.Captured) && s.Captured == 0 {
+			s.Captured = row.Captured
+		}
+		if plausible(row.Modified) && s.Modified == 0 {
+			s.Modified = row.Modified
+		}
+		if p := coarse(row.GPS); p != nil && s.GPS == nil {
+			s.GPS = p
+		}
+		next[row.ID] = s
+	}
+	if d.saveCatalog(next) != nil {
+		bad(w, 500)
+		return
+	}
+	c.Sources = next
+	send(w, map[string]int{"stored": len(in)})
+}
+func (d *Drive) catalogList(w http.ResponseWriter, items []Item) {
+	c := &d.catalog
+	c.Lock()
+	if d.loadCatalog() != nil {
+		c.Unlock()
+		bad(w, 500)
+		return
+	}
+	rows := make([]Listed, 0, len(items))
+	work := []Item{}
+	for _, x := range items {
+		tags, ok := c.Found[x.ID]
+		if !ok {
+			work = append(work, x)
+			if v := fromName(x.Name); v != 0 {
+				tags.Taken = v
+				tags.Origin = "filename"
+			}
+		}
+		rows = append(rows, Listed{x, c.Sources[x.ID], tags})
+	}
+	if len(work) > 0 && !c.active {
+		c.active = true
+		go func() {
+			for i, x := range work {
+				found := probe(filepath.Join(d.root, "Archive", x.ID+".data"), x.Name)
+				c.Lock()
+				c.Found[x.ID] = found
+				if (i+1)%512 == 0 || i+1 == len(work) {
+					if e := d.saveCatalog(c.Sources); e != nil {
+						fmt.Println("Unable to cache media metadata:", e)
+					}
+				}
+				c.Unlock()
+			}
+			c.Lock()
+			c.active = false
+			c.Unlock()
+		}()
+	}
+	c.Unlock()
+	send(w, struct {
+		Items   []Listed
+		Pending int
+	}{rows, len(work)})
+}

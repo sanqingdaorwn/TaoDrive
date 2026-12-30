@@ -1,0 +1,76 @@
+package cn.taodrive;
+
+import android.net.Uri;
+import android.provider.MediaStore;
+import android.media.ExifInterface;
+import android.os.Build;
+import org.json.*;
+import java.io.*;
+import java.util.*;
+
+final class Catalog {
+    static final String PERMISSION="android.permission.ACCESS_MEDIA_LOCATION";
+    static final String[] KINDS={"photo","video","audio","file"};
+    final boolean supported;
+    final int pending;
+    final JSONArray items;
+    private final Map<String,JSONObject> archived=new HashMap<>();
+    private final Set<String> queued=new HashSet<>();
+    private JSONArray batch=new JSONArray();
+
+    Catalog(String data)throws Exception{
+        Object raw=new JSONTokener(data).nextValue();
+        supported=raw instanceof JSONObject;
+        items=supported?((JSONObject)raw).getJSONArray("Items"):(JSONArray)raw;
+        pending=supported?((JSONObject)raw).optInt("Pending"):0;
+        for(int i=0;i<items.length();i++){
+            JSONObject f=items.getJSONObject(i);archived.put(f.getString("ID"),f);
+        }
+    }
+    static boolean hasFolder(JSONObject f,String folder){
+        if(f==null)return false;
+        if(folder.isEmpty())return true;
+        JSONArray dirs=f.optJSONArray("Folders");
+        if(dirs!=null)for(int i=0;i<dirs.length();i++)if(folder.equals(dirs.optString(i)))return true;
+        return false;
+    }
+    static JSONArray gps(Link link,Library.Doc d){
+        if(Build.VERSION.SDK_INT<29||d.type()!=Groups.PHOTO||!Library.granted(link.ctx,PERMISSION))return null;
+        try{
+            Uri u=MediaStore.setRequireOriginal(d.uri);
+            try(InputStream in=link.ctx.getContentResolver().openInputStream(u)){
+                if(in==null)return null;
+                float[] loc=new float[2];
+                if(!new ExifInterface(in).getLatLong(loc))return null;
+                return new JSONArray().put(Math.round(loc[0]*100d)/100d).put(Math.round(loc[1]*100d)/100d);
+            }
+        }catch(Exception ignored){return null;}
+    }
+    void remember(Link link,Library.Doc d,String id)throws Exception {
+        if(!supported || !queued.add(id+"\n"+d.folder))return;
+        JSONObject old=archived.get(id);
+        boolean position=link.prefs.getBoolean("photoGeo",false)&&d.type()==Groups.PHOTO
+                && Library.granted(link.ctx,PERMISSION)
+                &&(old==null||(old.optJSONArray("Place")==null&&old.optJSONArray("GPS")==null))
+                &&!link.prefs.contains("geoTried."+id);
+        JSONArray gps=position?gps(link,d):null;
+        if(hasFolder(old,d.folder)&&!old.optString("Media").isEmpty()
+           &&(d.captured<=0||old.optLong("Captured")>0)&&gps==null){
+            if(position)link.prefs.edit().putBoolean("geoTried."+id,true).apply();
+            return;
+        }
+        int type=d.type()==Groups.FOLDER?Groups.typeOf(d.name):d.type();
+        JSONObject row=new JSONObject().put("ID",id).put("Folder",d.folder).put("Media",KINDS[type])
+            .put("Captured",d.captured).put("Modified",d.modified);
+        if(gps!=null)row.put("GPS",gps);
+        batch.put(row);
+        if(batch.length()>=96)flush(link);
+    }
+    void flush(Link link)throws Exception{
+        if(batch.length()==0)return;
+        byte[] raw=link.request("/sources",batch.toString().getBytes("UTF-8"),0,0);
+        if(new JSONObject(new String(raw,"UTF-8")).getInt("stored")!=batch.length())
+            throw new IOException("目录信息未保存，请再次同步");
+        batch=new JSONArray();
+    }
+}

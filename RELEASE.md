@@ -1,12 +1,12 @@
-# 桃夭云盘 0.3 · NAS 缩略图
+# 桃夭云盘 0.4 · 原目录与连续传输
 
-手机端可浏览 NAS 图片缩略图和网格。本机没有该照片时仍能从 NAS 浏览。此版本备份配置仅为预留。
+记录媒体来源目录，增加图片缩放、按时间或大小整理、分段上传与续传。
 
 ## 下载
 
-- `TaoDrive-Windows-0.3.zip` 用于Windows NAS 服务端安装。
-- `TaoDrive-0.3.apk` 用于Android 手机历史版安装。
-- `TaoDrive-source-0.3.zip` 用于查看或继续开发本版工程。
+- `TaoDrive-Windows-0.4.zip` 用于Windows NAS 服务端安装。
+- `TaoDrive-0.4.apk` 用于Android 手机历史版安装。
+- `TaoDrive-source-0.4.zip` 用于查看或继续开发本版工程。
 
 ## 安装与升级
 

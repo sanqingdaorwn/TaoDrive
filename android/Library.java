@@ -51,6 +51,7 @@ final class Library {
     static final class Doc {
         final Uri uri;
         final String name,album;
+        String folder="";long captured=0;
         final int group;
         final long size,modified,generation;
         Doc(Uri u,String n,long len,int g,String a,long m,long version) {
@@ -96,7 +97,7 @@ final class Library {
                 for(Doc d:rows)if(selected(mask,d.group))result.add(d);
             }catch(IOException|RuntimeException denied){result.unavailable[t]=true;}
         }
-        result.docs.sort((a,b)->Long.compare(b.modified,a.modified));
+        result.docs.sort((a,b)->Long.compare(b.captured>0?b.captured:b.modified,a.captured>0?a.captured:a.modified));
         return result;
     }
     static void check() throws InterruptedException {
@@ -111,7 +112,11 @@ final class Library {
                 check();
                 if(DocumentsContract.Document.MIME_TYPE_DIR.equals(x.getString(3))||x.getLong(2)<=0||x.isNull(1))continue;
                 Uri u=DocumentsContract.buildDocumentUriUsingTree(root,x.getString(0));
-                rows.add(new Doc(u,x.getString(1),x.getLong(2),CUSTOM,"自定义目录",x.getLong(4),0));
+                String folder=DocumentsContract.getTreeDocumentId(root);
+                int sep=folder.indexOf(':');if(sep>=0)folder=folder.substring(sep+1);
+                if(folder.indexOf('/')==-1 && folder.matches("[0-9]+"))folder="自定义目录";
+                Doc doc=new Doc(u,x.getString(1),x.getLong(2),CUSTOM,"自定义目录",x.getLong(4),0);
+                doc.folder=folder;rows.add(doc);
             }
         }
         return rows;
@@ -123,6 +128,7 @@ final class Library {
         List<String> cols=new ArrayList<>(Arrays.asList("_id","_display_name","_size","date_modified",
                 sdk>=29?"relative_path":"_data"));
         if(sdk>=30)cols.add("generation_modified");
+        if(type==PHOTO||type==VIDEO)cols.add("datetaken");
         String where="_size>0"+(sdk>=29?" AND is_pending=0":"")+(sdk>=30?" AND is_trashed=0":"");
         try(Cursor x=c.getContentResolver().query(base,cols.toArray(new String[0]),where,null,"date_modified DESC")){
             if(x==null)throw new IOException("媒体库不可用");
@@ -131,12 +137,16 @@ final class Library {
                 String name=x.getString(1);
                 if(name==null||name.isEmpty()||x.getLong(2)<=0)continue;
                 String path=x.isNull(4)?"":x.getString(4);
-                if(sdk<29)path=path.substring(0,Math.max(0,path.lastIndexOf('/')));
+                if(sdk<29)path=path.substring(0,Math.max(0,path.lastIndexOf('/')))
+                    .replaceFirst("^/storage/(emulated/[0-9]+|[^/]+)/","").replaceFirst("^/sdcard/","");
                 while(path.endsWith("/"))path=path.substring(0,path.length()-1);
                 String album=path.substring(path.lastIndexOf('/')+1);
-                rows.add(new Doc(ContentUris.withAppendedId(base,x.getLong(0)),name,x.getLong(2),
+                Doc item=new Doc(ContentUris.withAppendedId(base,x.getLong(0)),name,x.getLong(2),
                         classify(type,path,name),album.isEmpty()?"未分类":album,x.getLong(3)*1000,
-                        sdk>=30?x.getLong(5):0));
+                        sdk>=30?x.getLong(5):0);
+                item.folder=path;
+                if(type==PHOTO||type==VIDEO)item.captured=x.getLong(cols.size()-1);
+                rows.add(item);
             }
         }
         return rows;

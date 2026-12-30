@@ -40,6 +40,7 @@ type Drive struct {
 	until      time.Time
 	mu         sync.Mutex
 	upload     sync.Mutex
+	catalog    Catalog
 }
 
 func token() string {
@@ -129,6 +130,10 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !d.auth(w, r) {
 		return
 	}
+	if r.Method == "POST" && r.URL.Path == "/sources" {
+		d.recordSources(w, r)
+		return
+	}
 	store := filepath.Join(d.root, "Archive")
 	if r.URL.Path == "/list" && r.Method == "GET" {
 		files, e := os.ReadDir(store)
@@ -150,6 +155,10 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		sort.Slice(items, func(i, j int) bool { return items[i].When > items[j].When })
+		if r.URL.Query().Get("catalog") == "1" {
+			d.catalogList(w, items)
+			return
+		}
 		send(w, items)
 		return
 	}
@@ -211,31 +220,16 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !done && r.Method == "PUT" {
 		off, e := strconv.ParseInt(q.Get("offset"), 10, 64)
-		if e != nil || off != n || r.ContentLength <= 0 || r.ContentLength > 4194304 || n+r.ContentLength > size {
+		if e != nil || off != n || r.ContentLength <= 0 || r.ContentLength > streamMax || n+r.ContentLength > size {
 			bad(w, 409)
 			return
 		}
-		data, e := io.ReadAll(io.LimitReader(r.Body, r.ContentLength))
-		if e != nil || int64(len(data)) != r.ContentLength {
-			bad(w, 400)
-			return
-		}
-		f, e := os.OpenFile(part, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-		if e != nil {
+		delta, e := appendSegment(w, r, part, n)
+		if e != nil || delta != r.ContentLength {
 			bad(w, 500)
 			return
 		}
-		_, e = f.Write(data)
-		if e == nil {
-			e = f.Sync()
-		}
-		f.Close()
-		if e != nil {
-			os.Truncate(part, n)
-			bad(w, 500)
-			return
-		}
-		n += int64(len(data))
+		n += delta
 	}
 	if !done && n == size {
 		if digest(part) != id {
@@ -259,7 +253,7 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	send(w, map[string]any{"offset": n, "done": done})
+	send(w, map[string]any{"offset": n, "done": done, "streamMax": streamMax})
 }
 func main() {
 	exe, e := os.Executable()

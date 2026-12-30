@@ -1,10 +1,10 @@
-"""Exercise a real v0.2 -> v0.3 upgrade in a disposable, loopback-only vault."""
+"""Exercise a real v0.3 -> v0.4 upgrade in a disposable, loopback-only vault."""
 import hashlib, http.client, json, os, shutil, ssl, subprocess as sp, tempfile, time, sys
 from pathlib import Path
 base=Path(__file__).resolve().parents[1]
 java=Path(os.environ.get('JAVA_HOME',r'C:\Temp\jmd-jdk17\jdk-17.0.20.1+1'))/'bin'
 jar=base/'android/zxing.jar'
-old=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else base/'build/v02/TaoDrive.exe'
+old=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else base/'build/v03/TaoDrive.exe'
 new=base/'release/TaoDrive.exe'
 def sha(data):return hashlib.sha256(data).hexdigest()
 def start(exe):
@@ -59,9 +59,18 @@ with tempfile.TemporaryDirectory(dir=base/'build') as temp:
         c.close();stop()
         before=snapshot()
         audit(True);assert before==snapshot()
-        exe.rename('TaoDrive-0.2.exe');shutil.copyfile(new,exe)
+        exe.rename('TaoDrive-previous.exe');shutil.copyfile(new,exe)
         c=start(exe)
         assert call('/list')==original
+        catalog=json.loads(call('/list?catalog=1'))
+        assert len(catalog['Items'])==len(assets)
+        src=[dict(ID=id,Media='photo',Folder='DCIM/Camera',Captured=1690000000000) for id in assets]
+        assert json.loads(call('/sources',json.dumps(src).encode(),'POST'))['stored']==len(assets)
+        for __ in range(40):
+            catalog=json.loads(call('/list?catalog=1'))
+            if not catalog['Pending']:break
+            time.sleep(.05)
+        assert not catalog['Pending'] and all(x['Folders']==['DCIM/Camera'] for x in catalog['Items'])
         notAuth=key;key='no';call('/thumb?id='+id,status=401);key=notAuth
         for id,data in assets.items():
             thumb=call('/thumb?id='+id)
@@ -71,7 +80,7 @@ with tempfile.TemporaryDirectory(dir=base/'build') as temp:
         assert snapshot()==before
         c.close();stop()
         audit(True);assert before==snapshot()
-        c=start(Path(temp)/'TaoDrive-0.2.exe')
+        c=start(Path(temp)/'TaoDrive-previous.exe')
         assert call('/list')==original and before==snapshot()
         c.close();stop()
         # Intentionally corrupt only our temporary fixture.

@@ -39,11 +39,60 @@ public class Main extends DriveUi {
             if(visible&&!registering){ui.removeCallbacks(rescan);ui.postDelayed(rescan,900);}
         }
     };
+    boolean supportsCatalog=true;
+    int pendingCatalog;
+    final Runnable checkCatalog=()->{if(visible&&page==1&&cloudTab&&pendingCatalog>0)refreshCloud(true);};
+    static final String UNKNOWN_DIR="原目录未知";
+    static final String[] ORDER={"拍摄时间 ↓","拍摄时间 ↑","按地点","上传时间 ↓","文件名","大小 ↓","大小 ↑"};
     static final class Cloud {
-        final String name,id;
-        final long size,time;
+        final String name,id,origin,place;
+        final long size,time,uploaded;
+        final int kind;
+        final List<String> folders=new ArrayList<>();
         Cloud(JSONObject f)throws Exception{
-            name=f.getString("Name");id=f.getString("ID");size=f.getLong("Size");time=f.getLong("When");
+            name=f.getString("Name");id=f.getString("ID");size=f.getLong("Size");uploaded=f.getLong("When");
+            int k=Arrays.asList(Catalog.KINDS).indexOf(f.optString("Media"));
+            kind=k<0||k==FOLDER?typeOf(name):k;
+            JSONArray a=f.optJSONArray("Folders");
+            if(a!=null)for(int i=0;i<a.length();i++)folders.add(a.getString(i));
+            if(folders.isEmpty())folders.add(UNKNOWN_DIR);
+            long tag=f.optLong("Taken"),camera=f.optLong("Captured"),modified=f.optLong("Modified");
+            String source=f.optString("Origin");
+            if(tag>0&&source.equals("exif")){time=tag;origin="拍摄";}
+            else if(camera>0){time=camera;origin="拍摄";}
+            else if(tag>0){time=tag;origin=source.equals("video")?"录制":"文件名推算";}
+            else if(modified>0){time=modified;origin="修改";}
+            else{time=0;origin="归档";}
+            JSONArray geo=f.optJSONArray("Place");
+            if(geo==null)geo=f.optJSONArray("GPS");
+            if(geo==null||geo.length()<2)place="";
+            else{
+                double x=geo.getDouble(0),y=geo.getDouble(1);
+                place=String.format(Locale.US,"%.2f°%s  %.2f°%s",Math.abs(x),x<0?"S":"N",Math.abs(y),y<0?"W":"E");
+            }
+        }
+        String location(){return place.isEmpty()?"无位置":place;}
+        String folder(){return folders.get(0)+(folders.size()>1?" 等 "+folders.size()+" 个目录":"");}
+        String stamp(){return origin+" · "+date(time==0?uploaded:time);}
+        String description(){
+            return stamp()+"  ·  "+location()+"\n"+android.text.TextUtils.join("、",folders);
+        }
+        static int compare(Cloud a,Cloud b,int sort){
+            if(sort==5||sort==6){
+                int n=sort==5?Long.compare(b.size,a.size):Long.compare(a.size,b.size);
+                if(n!=0)return n;
+            }
+            if(sort==2){
+                if(a.place.isEmpty()!=b.place.isEmpty())return a.place.isEmpty()?1:-1;
+                int byPlace=a.place.compareTo(b.place);if(byPlace!=0)return byPlace;
+            }
+            if(sort==4){int byName=a.name.compareToIgnoreCase(b.name);if(byName!=0)return byName;}
+            if(sort!=3&&sort!=4){
+                if((a.time==0)!=(b.time==0))return a.time==0?1:-1;
+                int t=sort==1?Long.compare(a.time,b.time):Long.compare(b.time,a.time);
+                if(t!=0)return t;
+            }
+            int t=Long.compare(b.uploaded,a.uploaded);return t!=0?t:a.id.compareTo(b.id);
         }
     }
     boolean live(){return !isFinishing()&&!isDestroyed();}
@@ -71,7 +120,7 @@ public class Main extends DriveUi {
         super.onResume();visible=true;
         if(link!=null&&!registering){
             if(lib!=null)for(int t=0;t<4;t++)if(lib.permission[t]!=Library.access(this,t)){
-                lib=null;album="";render(false);break;
+                lib=null;album=geoFilter="";render(false);break;
             }
             scanLocal();refreshCloud(false);
         }
@@ -111,10 +160,14 @@ public class Main extends DriveUi {
         network.execute(()->{
             List<Cloud> next=new ArrayList<>();
             try {
-                JSONArray list=new JSONArray(nas.get("/list"));
+                Catalog catalog=new Catalog(nas.get("/list?catalog=1"));
+                JSONArray list=catalog.items;
                 for(int i=0;i<list.length();i++)next.add(new Cloud(list.getJSONObject(i)));
                 ui.post(()->{
                     if(!live()||ticket!=requestGeneration)return;
+                    supportsCatalog=catalog.supported;pendingCatalog=catalog.pending;
+                    ui.removeCallbacks(checkCatalog);
+                    if(pendingCatalog>0&&cloudTab&&page==1)ui.postDelayed(checkCatalog,7500);
                     checking=false;online=true;cloud=next;networkError="";lastCloud=SystemClock.elapsedRealtime();
                     if(page!=0&&!registering)render(true);else paintBadge();
                 });
@@ -136,7 +189,7 @@ public class Main extends DriveUi {
     }
     void go(int dest){
         page=dest;render(false);
-        if(page!=0)refreshCloud(false);
+        if(page!=0)refreshCloud(page==1&&cloudTab&&pendingCatalog>0);
     }
     void render(boolean keep){
         if(!live())return;
@@ -155,7 +208,7 @@ public class Main extends DriveUi {
             TextView label=bold(head,new String[]{"桃夭云盘","相册与文件","传输","我的"}[page],21,INK);
             weight(label);margins(label,8,0,4,0);
             badge=bold(head,"",12,GREEN);pad(badge,12,7);paintBadge();
-            badge.setOnClickListener(v->{if(online){cloudTab=true;filter=-1;album="";go(1);}else{refreshCloud(true);toast("正在重新连接 NAS");}});
+            badge.setOnClickListener(v->{if(online){cloudTab=true;filter=-1;album=geoFilter="";go(1);}else{refreshCloud(true);toast("正在重新连接 NAS");}});
         }
         if(!intro&&page==1){
             gallery();listView.setSelectionFromTop(first,dy);
@@ -187,7 +240,7 @@ public class Main extends DriveUi {
             TextView txt=txt(tab,labels[i],12,ink);txt.setGravity(Gravity.CENTER);
             if(on)txt.setTypeface(Typeface.DEFAULT_BOLD);
             tab.setSelected(on);
-            tab.setOnClickListener(v->{if(target==1){cloudTab=false;filter=-1;album="";}go(target);});
+            tab.setOnClickListener(v->{if(target==1){cloudTab=false;filter=-1;album=geoFilter="";}go(target);});
         }
     }
     void intro(){
@@ -235,6 +288,11 @@ public class Main extends DriveUi {
         super.onRequestPermissionsResult(code,perms,res);
         if(code==7){
             if(res.length>0&&res[0]==0)scanQR();else toast("扫码需要相机权限");
+        }else if(code==9){
+            boolean allow=Library.granted(this,Catalog.PERMISSION);
+            prefs.edit().putBoolean("photoGeo",allow).apply();
+            toast(allow?"已允许读取所选照片中的拍摄地":"未获得照片位置权限");
+            render(true);
         }else if(code==8){
             if(registering)finishIntro();else{lib=null;album="";render(true);scanLocal();}
             boolean any=false;for(int r:res)if(r==0)any=true;
@@ -261,7 +319,7 @@ public class Main extends DriveUi {
         t.setOnClickListener(v->{
             if(k==FOLDER && (!prefs.contains("folder")||(lib!=null&&lib.unavailable[k]))){choose();return;}
             if(k!=FOLDER && Library.access(this,k)==0){ask(k!=AUDIO,k==AUDIO);return;}
-            filter=k;cloudTab=false;album="";go(1);
+            filter=k;cloudTab=false;album=geoFilter="";go(1);
         });
     }
     void dashboard(){
@@ -277,6 +335,10 @@ public class Main extends DriveUi {
         auto=toggle(title,prefs.getBoolean("auto",false),"定期备份",this::enableAuto);
         txt(body,"仅非计费网络定期备份。下方选择也用于立即同步。",12,MUTED);
         gap(body,10);
+        LinearLayout shortcuts=row(body);
+        action(shortcuts,"选全部图片",v->selectType(PHOTO));
+        action(shortcuts,"选全部视频",v->selectType(VIDEO));
+        action(shortcuts,"选全部音频",v->selectType(AUDIO));
         LinearLayout c=card(body);
         for(int g=0;g<LABELS.length;g++){
             if(g>0)line(c);
@@ -317,6 +379,14 @@ public class Main extends DriveUi {
         summarySize.setText(mask==0?"默认保留手机原件":lib==null?"读取本机媒体库":size(lib.sum(mask,true))+" · 按内容去重");
     }
 
+    void selectType(int k){
+        if(busy)return;
+        if(Library.access(this,k)==0){ask(k!=AUDIO,k==AUDIO);return;}
+        int mask=Library.mask(prefs);
+        for(int i=0;i<KIND.length;i++)if(KIND[i]==k)mask|=1<<i;
+        if(mask!=Library.mask(prefs)){setMask(mask);render(true);}
+        toast("已选中所有可访问的"+TYPES[k]+"分类，其他选项保留");
+    }
     void setMask(int mask){
         if(prefs.getBoolean("auto",false)){
             schedule(false);
@@ -414,7 +484,7 @@ public class Main extends DriveUi {
     }
     void settings(){
         LinearLayout c=card(body);
-        info(c,NAS,online?"P2P 直连":"连接状态",online?link.host:checking?"连接中":networkError,v->refreshCloud(true));line(c);
+        info(c,NAS,online?"P2P 直连":"连接状态",online?link.route()+" · "+link.host:checking?"连接中":networkError,v->refreshCloud(true));line(c);
         info(c,LIB,"NAS 文件","在线播放、另存到手机",v->remote());line(c);
         info(c,QR,"更换配对设备","新配对会重置备份设置",v->{
             if(busy){toast("请等待当前传输完成");return;}
@@ -425,11 +495,22 @@ public class Main extends DriveUi {
         info(m,PHOTO,"照片 / 视频",accessText(PHOTO)+" / "+accessText(VIDEO),v->ask(true,false));line(m);
         info(m,AUDIO,"音频",accessText(AUDIO),v->ask(false,true));line(m);
         info(m,FOLDER,"自定义目录",Library.folderLabel(prefs)+" · 仅第一层",v->choose());line(m);
+        if(Build.VERSION.SDK_INT>=29){
+            boolean geo=prefs.getBoolean("photoGeo",false)&&Library.granted(this,Catalog.PERMISSION);
+            info(m,PHOTO,"从照片补充拍摄地",geo?"已启用 · 点击关闭":"未启用 · 仅在同步所选照片时读取",v->{
+                if(geo){prefs.edit().putBoolean("photoGeo",false).apply();render(true);return;}
+                new AlertDialog.Builder(this).setTitle("补充照片拍摄地？").setMessage("同步时读取照片中已有的经纬度，保留两位小数后直传已配对 NAS。不会获取手机实时位置，也不会上传到地图服务。关闭后不会清除已保存的拍摄地。")
+                  .setPositiveButton("继续",(d,i)->{
+                      if(Library.granted(this,Catalog.PERMISSION)){prefs.edit().putBoolean("photoGeo",true).apply();render(true);}
+                      else requestPermissions(new String[]{Catalog.PERMISSION},9);
+                  }).setNegativeButton("取消",null).show();
+            });line(m);
+        }
         info(m,KEY,"系统权限设置","管理媒体授权和相机权限",v->systemSettings());
-        gap(body,15);txt(body,"桃夭云盘 0.3  ·  仅直连，无中继",13,MUTED);
+        gap(body,15);txt(body,"桃夭云盘 0.4  ·  仅直连，无中继",13,MUTED);
         gap(body,8);report=txt(body,status,13,GREEN);
     }
-    void remote(){cloudTab=true;filter=-1;album="";go(1);}
+    void remote(){cloudTab=true;filter=-1;album=geoFilter="";go(1);}
     protected void onActivityResult(int n,int result,Intent data){
         super.onActivityResult(n,result,data);
         if(n==4){if(result==RESULT_OK){toast("已移到系统回收站，NAS 归档保留");scanLocal();}return;}
@@ -463,22 +544,13 @@ public class Main extends DriveUi {
         }
     }
     String download(String id,Uri dst)throws Exception{
-        MessageDigest md=MessageDigest.getInstance("SHA-256");
+
         long length=0;JSONArray files=new JSONArray(link.get("/list"));
         for(int j=0;j<files.length();j++){
             JSONObject f=files.getJSONObject(j);if(id.equals(f.getString("ID")))length=f.getLong("Size");
         }
         if(length==0)throw new IOException("归档不可用");
-        try(OutputStream out=getContentResolver().openOutputStream(dst,"wt")){
-            for(long pos=0;pos<length;){
-                Library.check();
-                byte[] b=link.request("/file?id="+id,null,pos,(int)Math.min(2097152,length-pos));
-                if(b.length==0)throw new EOFException();
-                out.write(b);md.update(b);pos+=b.length;message("正在下载 "+pos*100/length+"%");
-            }
-        }
-        if(!id.equals(Link.hex(md.digest())))throw new IOException("下载校验未通过，请重新下载");
-        return "下载完成，校验通过";
+        return link.receive(id,length,dst,this::message);
     }
 
     AbsListView listView;
@@ -512,6 +584,19 @@ public class Main extends DriveUi {
             thumbHint.setText("缩略图不可用，请确认 NAS 已升级到 0.3。");
         }
     }
+    String geoFilter="";
+    void pickGroup(Map<String,Integer> groups,boolean geo){
+        List<String> keys=new ArrayList<>(groups.keySet());
+        List<String> display=new ArrayList<>();
+        display.add(geo?"全部地点":"全部目录");
+        for(String key:keys)display.add(key+"  ·  "+count(groups.get(key)));
+        new AlertDialog.Builder(this).setTitle(geo?"按拍摄地点查看":"按手机原目录查看")
+            .setItems(display.toArray(new String[0]),(d,i)->{
+                String choice=i==0?"":keys.get(i-1);
+                if(geo)geoFilter=choice;else{album=choice;geoFilter="";}
+                render(false);
+            }).show();
+    }
     void gallery(){
         LinearLayout head=col(root);pad(head,16,3);
         LinearLayout segment=row(head);segment.setBackground(bg(0xffe4ede9,14));pad(segment,4,4);
@@ -520,7 +605,7 @@ public class Main extends DriveUi {
             TextView b=bold(segment,remote?"NAS 归档":"手机相册",14,remote==cloudTab?GREEN:MUTED);
             b.setGravity(Gravity.CENTER);b.setMinHeight(dp(39));weight(b);
             b.setBackground(touch(remote==cloudTab?WHITE:0,11));
-            b.setOnClickListener(v->{cloudTab=remote;filter=-1;album="";render(false);if(remote)refreshCloud(true);else scanLocal();});
+            b.setOnClickListener(v->{cloudTab=remote;filter=-1;album=geoFilter="";render(false);if(remote)refreshCloud(true);else scanLocal();});
         }
         gap(head,7);
         LinearLayout types=row(head);
@@ -528,18 +613,59 @@ public class Main extends DriveUi {
             int k=i;TextView tab=txt(types,i<0?"全部":TYPES[i],14,i==filter?GREEN:MUTED);
             tab.setGravity(Gravity.CENTER);weight(tab);tab.setMinHeight(dp(42));
             if(i==filter){tab.setTypeface(Typeface.DEFAULT_BOLD);tab.setBackground(touch(MINT,13));}
-            tab.setOnClickListener(v->{filter=k;album="";render(false);});
+            tab.setOnClickListener(v->{filter=k;album=geoFilter="";render(false);});
         }
         List<Object> selected=new ArrayList<>();
         SortedSet<String> names=new TreeSet<>();
         long bytes=0;
         if(cloudTab){
-            for(Cloud f:cloud)if(filter<0||typeOf(f.name)==filter){selected.add(f);bytes+=f.size;}
+            int order=prefs.getInt("cloudOrder",0);
+            Map<String,Integer> dirs=new TreeMap<>();
+            Map<String,Integer> places=new TreeMap<>();
+            for(Cloud f:cloud)if(filter<0||f.kind==filter){
+                for(String path:f.folders)dirs.put(path,dirs.getOrDefault(path,0)+1);
+                places.put(f.location(),places.getOrDefault(f.location(),0)+1);
+                if(!album.isEmpty()&&!f.folders.contains(album))continue;
+                if(order==2&&!geoFilter.isEmpty()&&!geoFilter.equals(f.location()))continue;
+                selected.add(f);bytes+=f.size;
+            }
+            selected.sort((x,y)->Cloud.compare((Cloud)x,(Cloud)y,order));
+            LinearLayout filters=row(head);
+            TextView folder=action(filters,album.isEmpty()?"全部目录  ▾":album+"  ▾",v->pickGroup(dirs,false));
+            weight(shortText(folder));folder.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+            action(filters,ORDER[order]+"  ▾",v->{
+                new AlertDialog.Builder(this).setTitle("云端排序").setSingleChoiceItems(new String[]{
+                    "拍摄时间 · 最新在前","拍摄时间 · 最早在前","按地点分组，组内最新在前","上传时间 · 最新在前","文件名 · A 到 Z","大小 · 从大到小","大小 · 从小到大"},order,(dlg,i)->{
+                    dlg.dismiss();prefs.edit().putInt("cloudOrder",i).apply();geoFilter="";render(false);
+                }).show();
+            });
+            if(order==2)action(head,geoFilter.isEmpty()?"全部地点  ▾":geoFilter+"  ▾",v->pickGroup(places,true));
+            if(!supportsCatalog)txt(head,"请升级 NAS 服务端到 0.4 以读取原目录和拍摄时间",12,RED);
+            else if(pendingCatalog>0)txt(head,"正在读取旧文件信息 · 还剩 "+pendingCatalog+" 个",12,GREEN);
         }else if(lib!=null){
             for(Library.Doc f:lib.docs)if(filter<0||f.type()==filter){
                 names.add(f.album);if(!album.isEmpty()&&!album.equals(f.album))continue;
                 selected.add(f);bytes+=f.size;
             }
+        }
+        if(!cloudTab){
+            int order=prefs.getInt("localOrder",0);
+            String[] titles={"拍摄时间 ↓","拍摄时间 ↑","大小 ↓","大小 ↑"};
+            LinearLayout bar=row(head);
+            weight(txt(bar,"本机排序",13,MUTED));
+            action(bar,titles[order]+"  ▾",v->new AlertDialog.Builder(this).setTitle("本机排序")
+                .setSingleChoiceItems(new String[]{"拍摄时间 · 最新在前","拍摄时间 · 最早在前","大小 · 从大到小","大小 · 从小到大"},
+                 order,(d,i)->{d.dismiss();prefs.edit().putInt("localOrder",i).apply();render(false);}).show());
+            selected.sort((x,y)->{
+                Library.Doc a=(Library.Doc)x,b=(Library.Doc)y;
+                if(order>=2){
+                    int sizeOrder=order==2?Long.compare(b.size,a.size):Long.compare(a.size,b.size);
+                    if(sizeOrder!=0)return sizeOrder;
+                }
+                long l=a.captured>0?a.captured:a.modified,r=b.captured>0?b.captured:b.modified;
+                if((l==0)!=(r==0))return l==0?1:-1;
+                return order==1?Long.compare(l,r):Long.compare(r,l);
+            });
         }
         LinearLayout sub=row(head);
         weight(shortText(txt(sub,count(selected.size())+" 个 · "+size(bytes),13,MUTED)));
@@ -583,7 +709,7 @@ public class Main extends DriveUi {
             Object obj=selected.get(pos);
             if(obj instanceof Cloud){
                 Cloud f=(Cloud)obj;
-                if(typeOf(f.name)==PHOTO)openPhotos(selected,f);
+                if(f.kind==PHOTO)openPhotos(selected,f);
                 else options(f);
             }
             else local((Library.Doc)obj);
@@ -596,6 +722,7 @@ public class Main extends DriveUi {
         final int version=galleryVersion;
         final Link source=link;
         final boolean grid=columns()>1;
+        final boolean keepLabel=prefs.getInt("cloudOrder",0)==2||prefs.getInt("cloudOrder",0)>=5;
         FilesAdapter(List<Object> files){items=files;}
         public int getCount(){return items.size();}
         public Object getItem(int i){return items.get(i);}
@@ -637,14 +764,18 @@ public class Main extends DriveUi {
             Library.Doc doc=o instanceof Library.Doc?(Library.Doc)o:null;
             Cloud f=doc==null?(Cloud)o:null;
             String name=f==null?doc.name:f.name;
-            int kind=doc==null||doc.type()==FOLDER?typeOf(name):doc.type();
-            long time=f==null?doc.modified:f.time;
+            int kind=doc==null?f.kind:doc.type()==FOLDER?typeOf(name):doc.type();
+            long time=f==null?(doc.captured>0?doc.captured:doc.modified):f.time;
             h.slot.setContentDescription(name);
             h.title.setText(name);
-            if(grid)h.title.setVisibility(View.VISIBLE);
+            if(grid){
+                h.title.setVisibility(View.VISIBLE);
+                if(f!=null&&prefs.getInt("cloudOrder",0)==2)h.title.setText(f.location());
+                if(f!=null&&prefs.getInt("cloudOrder",0)>=5)h.title.setText(size(f.size));
+            }
             else {
-                h.info.setText((f==null?doc.album:"NAS 归档")+"   ·   "+size(f==null?doc.size:f.size));
-            h.when.setText(time>0?date(time):"");
+                h.info.setText((f==null?doc.album:prefs.getInt("cloudOrder",0)==2?f.location():f.folder())+"   ·   "+size(f==null?doc.size:f.size));
+            h.when.setText(f==null?(time>0?date(time):""):prefs.getInt("cloudOrder",0)==3?"上传 · "+date(f.uploaded):f.stamp());
             }
             h.slot.setBackground(bg(Groups.PALE[kind],grid?8:11));
             if(h.symbol!=null)h.slot.removeView(h.symbol);
@@ -655,7 +786,7 @@ public class Main extends DriveUi {
             if(((doc!=null&&kind<=VIDEO)||(f!=null&&kind==PHOTO))&&!thumbs.isShutdown()){
                 String key=f!=null?source.pin+"-"+f.id:doc.uri+"|"+doc.modified+"|"+doc.size;
                 Bitmap hit=cache.get(key);
-                if(hit!=null){h.img.setImageBitmap(hit);h.symbol.setVisibility(View.INVISIBLE);if(grid)h.title.setVisibility(View.GONE);}
+                if(hit!=null){h.img.setImageBitmap(hit);h.symbol.setVisibility(View.INVISIBLE);if(grid&&!keepLabel)h.title.setVisibility(View.GONE);}
                 else h.load=thumbs.submit(()->{
                     if(Thread.currentThread().isInterrupted()||version!=galleryVersion)return;
                     try{
@@ -672,7 +803,7 @@ public class Main extends DriveUi {
                             ui.post(()->{
                                 if(live()&&version==galleryVersion&&h.img.getTag()==o){
                                     h.img.setImageBitmap(bm);h.symbol.setVisibility(View.INVISIBLE);
-                                    if(grid)h.title.setVisibility(View.GONE);
+                                    if(grid&&!keepLabel)h.title.setVisibility(View.GONE);
                                 }
                             });
                         }
@@ -699,8 +830,8 @@ public class Main extends DriveUi {
         if(lib!=null)for(Library.Doc d:lib.docs)
             if(d.name.equals(f.name)&&d.size==f.size&&(d.type()==FOLDER||Build.VERSION.SDK_INT>=30))matches.add(d);
         boolean canClean=matches.size()==1;
-        String[] actions=canClean?new String[]{"在线查看","另存到手机","校验并清理本地"}:
-            new String[]{"在线查看","另存到手机"};
+        String[] actions=canClean?new String[]{"在线查看","另存到手机","文件信息","校验并清理本地"}:
+            new String[]{"在线查看","另存到手机","文件信息"};
         new AlertDialog.Builder(this).setTitle(f.name).setItems(actions,(d,i)->{
             if(i==0)preview(f);
             if(i==1){
@@ -708,7 +839,8 @@ public class Main extends DriveUi {
                 startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/octet-stream")
                     .putExtra(Intent.EXTRA_TITLE,f.name),3);
             }
-            if(i==2)clean(f,matches.get(0));
+            if(i==2)new AlertDialog.Builder(this).setTitle(f.name).setMessage(f.description()+"\n上传 · "+date(f.uploaded)+"\n"+size(f.size)).setPositiveButton("关闭",null).show();
+            if(i==3)clean(f,matches.get(0));
         }).show();
     }
     void clean(Cloud f,Library.Doc doc){
@@ -733,7 +865,7 @@ public class Main extends DriveUi {
         new PhotoView(this,selected,first);
     }
     void preview(Cloud f){
-        int k=typeOf(f.name);
+        int k=f.kind;
         if(k==PHOTO){
             openPhotos(new ArrayList<Object>(cloud),f);
         }else if(k==VIDEO||k==AUDIO){
