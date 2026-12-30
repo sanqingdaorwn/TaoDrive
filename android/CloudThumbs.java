@@ -12,7 +12,7 @@ final class CloudThumbs {
     private static final int MAX_BYTES=1024*1024;
     private static final Object disk=new Object();
     private static int writes;
-    static Bitmap load(Context context, Link source, String id)throws Exception{
+    static Bitmap load(Context context, Link source, String id, boolean bin)throws Exception{
         if(!id.matches("[0-9a-f]{64}")||!source.pin.matches("[0-9a-f]{64}"))return null;
         File dir=new File(context.getCacheDir(),"cloud-thumbnails-v1");
         File entry=new File(dir,source.pin+"-"+id+".jpg");
@@ -27,7 +27,7 @@ final class CloudThumbs {
             }
         }
         Library.check();
-        byte[] data=source.request("/thumb?id="+id,null,0,0);
+        byte[] data=source.request("/thumb?id="+id+(bin?"&bin=1":""),null,0,0);
         if(data.length>MAX_BYTES)return null;
         BitmapFactory.Options bounds=new BitmapFactory.Options();
         bounds.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(data,0,data.length,bounds);

@@ -40,6 +40,7 @@ type Drive struct {
 	until      time.Time
 	mu         sync.Mutex
 	upload     sync.Mutex
+	bins       sync.RWMutex
 	catalog    Catalog
 }
 
@@ -130,12 +131,20 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !d.auth(w, r) {
 		return
 	}
+	if r.Method == "POST" && (r.URL.Path == "/trash" || r.URL.Path == "/restore") {
+		d.changeTrash(w, r)
+		return
+	}
 	if r.Method == "POST" && r.URL.Path == "/sources" {
+		d.bins.RLock()
+		defer d.bins.RUnlock()
 		d.recordSources(w, r)
 		return
 	}
 	store := filepath.Join(d.root, "Archive")
 	if r.URL.Path == "/list" && r.Method == "GET" {
+		d.bins.RLock()
+		defer d.bins.RUnlock()
 		files, e := os.ReadDir(store)
 		if e != nil {
 			bad(w, 500)
@@ -172,6 +181,15 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	file := base + ".data"
 	part := base + ".part"
 	if r.Method == "GET" && r.URL.Path == "/thumb" {
+		if q.Get("bin") == "1" {
+			bin := filepath.Join(d.root, "Trash", id)
+			t, ok := readDeletion(bin, id)
+			if !ok || t.ExpiresAt <= time.Now().UnixMilli() {
+				bad(w, 404)
+				return
+			}
+			file = bin + ".data"
+		}
 		d.thumbnail(w, r, id, file)
 		return
 	}
@@ -206,6 +224,12 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	d.upload.Lock()
 	defer d.upload.Unlock()
+	bin := filepath.Join(d.root, "Trash", id)
+	if !missing(bin+".stamp") || !missing(bin+".data") || !missing(bin+".json") ||
+		(q.Get("scheduled") == "1" && !missing(bin+".skip")) {
+		bad(w, 409)
+		return
+	}
 	var n int64
 	done := false
 	if s, e := os.Stat(file); e == nil {
@@ -253,6 +277,9 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if done && !missing(bin+".skip") {
+		_ = os.Remove(bin + ".skip")
+	}
 	send(w, map[string]any{"offset": n, "done": done, "streamMax": streamMax})
 }
 func main() {
@@ -273,7 +300,8 @@ func main() {
 		if _, err := os.Stat(filepath.Join(dir, "identity.pem")); os.IsNotExist(err) {
 			entries, readErr := os.ReadDir(filepath.Join(dir, "Archive"))
 			check(readErr)
-			if len(entries) > 0 {
+			trash, _ := os.ReadDir(filepath.Join(dir, "Trash"))
+			if len(entries) > 0 || len(trash) > 0 {
 				log.Fatal("Existing archive has no identity.pem. Restore the original TaoVault folder before starting.")
 			}
 		}
@@ -287,6 +315,9 @@ func main() {
 	}
 	ln, e := net.Listen("tcp", listen)
 	check(e)
+	check(os.MkdirAll(filepath.Join(dir, "Trash"), 0700))
+	d.sweepTrash(true)
+	go d.maintainTrash()
 	ips, _ := net.Interfaces()
 	var lan, v6 []string
 	for _, i := range ips {

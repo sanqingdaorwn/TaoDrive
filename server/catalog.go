@@ -140,12 +140,20 @@ func (d *Drive) recordSources(w http.ResponseWriter, r *http.Request) {
 	send(w, map[string]int{"stored": len(in)})
 }
 func (d *Drive) catalogList(w http.ResponseWriter, items []Item) {
+	trash, excluded, err := d.trashList()
+	if err != nil {
+		bad(w, 500)
+		return
+	}
 	c := &d.catalog
 	c.Lock()
 	if d.loadCatalog() != nil {
 		c.Unlock()
 		bad(w, 500)
 		return
+	}
+	for i := range trash {
+		trash[i].Source = c.Sources[trash[i].ID]
 	}
 	rows := make([]Listed, 0, len(items))
 	work := []Item{}
@@ -166,7 +174,9 @@ func (d *Drive) catalogList(w http.ResponseWriter, items []Item) {
 			for i, x := range work {
 				found := probe(filepath.Join(d.root, "Archive", x.ID+".data"), x.Name)
 				c.Lock()
-				c.Found[x.ID] = found
+				if !missing(filepath.Join(d.root, "Archive", x.ID+".data")) {
+					c.Found[x.ID] = found
+				}
 				if (i+1)%512 == 0 || i+1 == len(work) {
 					if e := d.saveCatalog(c.Sources); e != nil {
 						fmt.Println("Unable to cache media metadata:", e)
@@ -181,7 +191,10 @@ func (d *Drive) catalogList(w http.ResponseWriter, items []Item) {
 	}
 	c.Unlock()
 	send(w, struct {
-		Items   []Listed
-		Pending int
-	}{rows, len(work)})
+		Items         []Listed
+		Pending       int
+		Trash         []trashRow
+		Excluded      []string
+		RetentionDays int
+	}{rows, len(work), trash, excluded, 30})
 }

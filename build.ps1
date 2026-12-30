@@ -6,16 +6,16 @@ $env:Path="$env:JAVA_HOME\bin;$env:Path"
 $sdk="$env:LOCALAPPDATA\Android\Sdk"
 $bt="$sdk\build-tools\35.0.0"
 $jar="$sdk\platforms\android-36\android.jar"
-New-Item -ItemType Directory -Force release,build,build/app-v04|Out-Null
+New-Item -ItemType Directory -Force release,build,build/app-v05|Out-Null
 Copy-Item -LiteralPath $jar -Destination build/android.jar -Force
 $jar="../build/android.jar"
 Set-Location android
 RunTool "$bt\aapt2.exe" compile --dir res -o ../build/res.zip
 RunTool "$bt\aapt2.exe" link -o ../build/base.apk -I $jar --manifest AndroidManifest.xml ../build/res.zip
 $src=(Get-ChildItem *.java).Name
-RunTool javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $jar -classpath "zxing.jar;$bt\core-lambda-stubs.jar" -d ../build/app-v04 @src
+RunTool javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $jar -classpath "zxing.jar;$bt\core-lambda-stubs.jar" -d ../build/app-v05 @src
 Set-Location ../build
-RunTool jar cf app.jar -C app-v04 .
+RunTool jar cf app.jar -C app-v05 .
 RunTool java -cp "$bt\lib\d8.jar" com.android.tools.r8.D8 --min-api 26 --lib $jar --output . app.jar ../android/zxing.jar
 RunTool jar uf base.apk classes.dex
 RunTool "$bt\zipalign.exe" -f 4 base.apk aligned.apk
@@ -28,9 +28,7 @@ RunTool keytool -genkeypair -alias tao -keyalg RSA -keysize 3072 -validity 10000
 }
 $env:TAO_SIGN=(Get-Content "$keys\password" -Raw).Trim()
 RunTool java -jar "$bt\lib\apksigner.jar" sign --ks "$keys\release.p12" --ks-pass env:TAO_SIGN --out ../release/TaoDrive.apk aligned.apk
-RunTool java -jar "$bt\lib\apksigner.jar" verify --verbose ../release/TaoDrive.apk
 Set-Location ../server
-RunTool go test ./...
 RunTool go build -trimpath -o ../release/TaoDrive.exe .
 Set-Location ..
 

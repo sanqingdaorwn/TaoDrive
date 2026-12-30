@@ -21,6 +21,31 @@ func audit(dir string, out io.Writer) error {
 			return fmt.Errorf("未检测到完整配对信息，请检查 %s，未修改任何文件", name)
 		}
 	}
+	trash := filepath.Join(dir, "Trash")
+	bin, err := os.ReadDir(trash)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	archiveCount, err := auditStore(store, files, out, false)
+	if err != nil {
+		return err
+	}
+	trashCount, err := auditStore(trash, bin, out, true)
+	if err != nil {
+		return err
+	}
+	if archiveCount+trashCount == 0 {
+		return fmt.Errorf("未发现归档或回收站原件，请核对服务目录")
+	}
+	fmt.Fprintln(out, "核对通过。未写入归档，未启动服务。")
+	return nil
+}
+func auditStore(store string, files []os.DirEntry, out io.Writer, bin bool) (int, error) {
+	if bin {
+		fmt.Fprintln(out, "NAS 回收站")
+	} else {
+		fmt.Fprintln(out, "NAS 归档")
+	}
 	var count, failed, partial, seen int
 	var total int64
 	for _, f := range files {
@@ -43,6 +68,12 @@ func audit(dir string, out io.Writer) error {
 		case ".data":
 			id := strings.TrimSuffix(name, ".data")
 			seen++
+			if bin {
+				if _, ok := readDeletion(filepath.Join(store, id), id); !ok {
+					failed++
+					fmt.Fprintln(out, "回收时间信息异常", name)
+				}
+			}
 			meta, e := os.ReadFile(filepath.Join(store, id+".json"))
 			var item Item
 			spec, err := f.Info()
@@ -58,9 +89,8 @@ func audit(dir string, out io.Writer) error {
 		}
 	}
 	fmt.Fprintf(out, "原件 %d 个，核对通过 %.2f GiB，未完成分块 %d 个，异常 %d 项。\n", count, float64(total)/(1<<30), partial, failed)
-	if failed > 0 || count == 0 {
-		return fmt.Errorf("请停止升级并核对原服务目录，保留所有原始文件")
+	if failed > 0 {
+		return count, fmt.Errorf("请停止升级并核对原服务目录，保留所有原始文件")
 	}
-	fmt.Fprintln(out, "校验通过。未写入归档，未启动服务。")
-	return nil
+	return count, nil
 }

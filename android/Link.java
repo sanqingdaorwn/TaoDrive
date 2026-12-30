@@ -101,7 +101,7 @@ class Link {
             u=connect(h,path);
             if(count>0)u.setRequestProperty("Range","bytes="+start+"-"+(start+count-1));
             if(body!=null){
-                u.setDoOutput(true);u.setRequestMethod((path.equals("/pair")||path.equals("/sources"))?"POST":"PUT");
+                u.setDoOutput(true);u.setRequestMethod((path.equals("/pair")||path.equals("/sources")||path.equals("/trash")||path.equals("/restore"))?"POST":"PUT");
                 u.setFixedLengthStreamingMode(body.length);
                 try(OutputStream o=u.getOutputStream()){o.write(body);}
             }
@@ -238,18 +238,20 @@ class Link {
         Catalog library=new Catalog(get("/list?catalog=1"));
         JSONArray remote=library.items;
         for(int i=0;i<remote.length();i++)stored.add(remote.getJSONObject(i).getString("ID"));
-        int idx=0,added=0,existing=0,missed=0;
+        int idx=0,added=0,existing=0,missed=0,skipped=0;
         Meter meter=new Meter(progress);byte[] window=new byte[512<<10];
         try(ArchiveIndex index=new ArchiveIndex(ctx,pin)) {
             for(Doc f:snap.docs){
                 checkTask(mask,scheduled);
                 String title=(++idx)+"/"+snap.docs.size()+" · "+f.name;
                 String id=index.known(f);
+                if(id!=null&&library.skip(id,scheduled)){skipped++;continue;}
                 if(id!=null&&stored.contains(id)){library.remember(this,f,id);existing++;continue;}
                 progress.show("校验 "+title);
                 try {
                     id=sha(f);
                     checkTask(mask,scheduled);
+                    if(library.skip(id,scheduled)){index.remember(f,id);skipped++;continue;}
                     if(stored.contains(id)){existing++;}
                     else {
                         if(sendFile(f,id,mask,scheduled,title,progress,meter,window))added++;
@@ -261,11 +263,11 @@ class Link {
             }
         }
         library.flush(this);
-        return (library.supported?"":"升级 NAS 才能保存目录 · ")+"新增 "+added+" 个 · 已有 "+existing+" 个"+(missed==0?"":" · 无法读取 "+missed+" 个")+meter.average();
+        return (library.supported?"":"升级 NAS 才能保存目录 · ")+"新增 "+added+" 个 · 已有 "+existing+" 个"+(skipped==0?"":" · 跳过已删除 "+skipped+" 个")+(missed==0?"":" · 无法读取 "+missed+" 个")+meter.average();
     }
  }
  boolean sendFile(Doc f,String id,int mask,boolean scheduled,String title,Progress progress,Meter meter,byte[] window)throws Exception {
-    String url="/upload?id="+id+"&size="+f.size+"&name="+Uri.encode(f.name);
+    String url="/upload?id="+id+"&size="+f.size+"&name="+Uri.encode(f.name)+(scheduled?"&scheduled=1":"");
     JSONObject r=new JSONObject(get(url));
     long off=r.getLong("offset");
     if(r.getBoolean("done"))return false;

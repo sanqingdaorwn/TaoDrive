@@ -13,7 +13,12 @@ final class Catalog {
     static final String[] KINDS={"photo","video","audio","file"};
     final boolean supported;
     final int pending;
-    final JSONArray items;
+    final JSONArray items, trash;
+    final boolean hasTrash;
+    private final Set<String> recycled=new HashSet<>(), expired=new HashSet<>();
+    boolean skip(String id,boolean scheduled){
+        return recycled.contains(id)||(scheduled&&expired.contains(id));
+    }
     private final Map<String,JSONObject> archived=new HashMap<>();
     private final Set<String> queued=new HashSet<>();
     private JSONArray batch=new JSONArray();
@@ -23,6 +28,12 @@ final class Catalog {
         supported=raw instanceof JSONObject;
         items=supported?((JSONObject)raw).getJSONArray("Items"):(JSONArray)raw;
         pending=supported?((JSONObject)raw).optInt("Pending"):0;
+        JSONObject table=supported?(JSONObject)raw:new JSONObject();
+        hasTrash=table.optInt("RetentionDays")==30&&table.optJSONArray("Trash")!=null;
+        trash=hasTrash?table.getJSONArray("Trash"):new JSONArray();
+        for(int i=0;i<trash.length();i++)recycled.add(trash.getJSONObject(i).getString("ID"));
+        JSONArray excluded=table.optJSONArray("Excluded");
+        if(excluded!=null)for(int i=0;i<excluded.length();i++)expired.add(excluded.getString(i));
         for(int i=0;i<items.length();i++){
             JSONObject f=items.getJSONObject(i);archived.put(f.getString("ID"),f);
         }
