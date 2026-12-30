@@ -31,7 +31,7 @@ final class Extras {
             Privacy.prefs(a).edit().putInt("theme",i).apply();a.recreate();
         }).show());
         int version=Spaces.db(a).getInt("new."+a.link.pin,0);
-        a.info(group,DriveUi.REFRESH,"检查更新",version>9?"有新版 · "+version:"从配对 NAS 的 Updates 目录检查",v->Spaces.update(a));
+        a.info(group,DriveUi.REFRESH,"检查更新",version>10?"有新版 · "+version:"从配对 NAS 的 Updates 目录检查",v->Spaces.update(a));
         a.gap(p,12);
     }
     boolean matches(Main.Cloud f){

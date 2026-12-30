@@ -65,7 +65,7 @@ public class SafetyService extends Service {
         long stamp=in==null?0:in.getLongExtra("start",0);
         if(pin==null||stamp<=0||unfinished(this,pin)!=stamp){
             Run stale=current;
-            if(stale!=null&&stale.start==stamp){stale.line="检查已过期，请重新开始";stale.running=false;}
+            if(stale!=null&&stale.pin.equals(pin)&&stale.start==stamp){stale.line="检查已过期，请重新开始";stale.running=false;}
             stopSelf(id);return START_NOT_STICKY;
         }
         if(current==null||current.start!=stamp||!current.pin.equals(pin)||!current.running)current=new Run(pin,stamp);
@@ -198,7 +198,7 @@ public class SafetyService extends Service {
             }
         }
         int good=Collections.frequency(r.results.values(),"safe"),single=Collections.frequency(r.results.values(),"single");
-        r.line="已验双份 "+good+" 个 · 待备份 "+single+" 个 · 异常 "+(r.results.size()-good-single)+" 个\n可释放 "+r.ready.size()+" 个 · "+Main.size(r.bytes)
+        r.line="已验双份 "+good+" 个 · 待备份 "+single+" 个 · 异常 "+(r.results.size()-good-single)+" 个"+(nas.member.isEmpty()?"\n可释放 "+r.ready.size()+" 个 · "+Main.size(r.bytes):"\n个人库不支持清理手机原件")
             +(unreadable>0?" · 无法读取 "+unreadable+" 个":"")+(incomplete?" · 部分媒体库不可读":"");
     }
     public void onTimeout(int id,int type){interrupt();stopSelf();}

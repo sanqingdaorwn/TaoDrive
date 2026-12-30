@@ -11,6 +11,9 @@ import (
 )
 
 func unpack(path, id string) (snapshot, error) {
+	return unpackFor(path, id, "")
+}
+func unpackFor(path, id, member string) (snapshot, error) {
 	s := newSnapshot()
 	b, e := loadFile(path)
 	if e != nil {
@@ -41,9 +44,25 @@ func unpack(path, id string) (snapshot, error) {
 		if e != nil {
 			return s, e
 		}
+		if member != "" {
+			if f.Name == "member.id" && string(v) == id+"/"+member && s.meta[f.Name] == nil {
+				s.meta[f.Name] = v
+				continue
+			}
+			if !strings.HasPrefix(f.Name, "Archive/") && !strings.HasPrefix(f.Name, "Trash/") {
+				return s, fmt.Errorf("用户备份索引异常")
+			}
+		}
 		if e = s.add(f.Name, v); e != nil {
 			return s, e
 		}
+	}
+	if member != "" {
+		if s.meta["member.id"] == nil {
+			return s, fmt.Errorf("备份用户不匹配")
+		}
+		delete(s.meta, "member.id")
+		return s, s.validMedia()
 	}
 	if sum(s.meta["identity.pem"])[:16] != id {
 		return s, fmt.Errorf("备份身份与目录不符")
@@ -51,6 +70,9 @@ func unpack(path, id string) (snapshot, error) {
 	return s, s.valid()
 }
 func (m *Manager) restore(s snapshot, objects string, dst volume) error {
+	return m.restoreFor(s, objects, dst, "")
+}
+func (m *Manager) restoreFor(s snapshot, objects string, dst volume, member string) error {
 	var err error
 	var need int64
 	for id, m := range s.items {
@@ -70,11 +92,17 @@ func (m *Manager) restore(s snapshot, objects string, dst volume) error {
 		return fmt.Errorf("恢复盘可用空间不足")
 	}
 	out := join(home, "Recovered-"+time.Now().Format("20060102-150405"))
+	if member != "" {
+		out = join(home, "Recovered-"+member+"-"+time.Now().Format("20060102-150405.000"))
+	}
 	partial := out + "-incomplete"
 	if err = os.Mkdir(partial, 0700); err != nil {
 		return err
 	}
 	base := join(partial, "TaoVault")
+	if member != "" {
+		base = join(partial, member)
+	}
 	for _, p := range []string{base, join(base, "Archive"), join(base, "Trash"), join(base, "Catalog")} {
 		if err = os.Mkdir(p, 0700); err != nil {
 			return err

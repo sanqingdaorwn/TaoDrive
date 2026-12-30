@@ -1,17 +1,20 @@
-# 桃夭云盘 0.9 · 多用户交付预览
+# 桃夭云盘 0.9.1 · 双渠道与一键启动
 
-引入普通电脑客户端、同端口多用户和副本状态功能。本条对应带 TaoClient 的交付工程，安卓附件为测试包。
+区分正式版、预览版和电脑客户端。Windows 服务端提供一键启动脚本，管理员可在管理中心维护用户。
 
 ## 下载
 
-- `TaoDrive-Windows-0.9.zip` 用于Windows NAS 服务端安装。
-- `TaoDrive-0.9-test.apk` 用于测试渠道留档。
-- `TaoClient-0.9.exe` 用于普通 Windows 电脑访问云盘。
-- `TaoDrive-source-0.9.zip` 用于查看或继续开发本版工程。
+- `TaoDrive-Windows-0.9.1.zip` 用于Windows NAS 服务端安装。
+- `TaoDrive-0.9.1.apk` 用于Android 原包名渠道安装。
+- `TaoDrive-0.9.1-preview.apk` 用于独立预览渠道安装。
+- `TaoClient-0.9.1.exe` 用于普通 Windows 电脑访问云盘。
+- `TaoDrive-source-0.9.1.zip` 用于查看或继续开发本版工程。
 
 ## 安装与升级
 
-解压 Windows 服务端，打开 TaoDesk.exe。TaoDrive.exe 为托管的后台服务。
+全新安装请解压 Windows 服务端，双击「00-一键启动服务端.cmd」，保留 tools。TaoClient 是普通电脑客户端。
+
+手机安装包须与原渠道和签名一致。签名冲突时保留原应用。仅在一个渠道开启自动上传。
 
 ## 文件与数据
 

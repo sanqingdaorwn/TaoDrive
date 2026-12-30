@@ -113,6 +113,9 @@ public class Main extends DriveUi {
         getWindow().setStatusBarColor(PAPER);getWindow().setNavigationBarColor(WHITE);
         prefs=getSharedPreferences("vault",0);
         tools.period=prefs.getInt("period",2);
+        if(state!=null)try{
+            if(!new Link(this,null).pin.equals(state.getString("space")))state=null;
+        }catch(Exception invalid){state=null;}
         if(state!=null){tools.query=state.getString("query","");tools.stars=state.getBoolean("stars");}
         if(state!=null){pending=state.getString("pending");page=state.getInt("page");cloudTab=state.getBoolean("cloud");inTrash=cloudTab&&state.getBoolean("trash");filter=state.getInt("filter",-1);}
         if(state!=null){
@@ -124,6 +127,7 @@ public class Main extends DriveUi {
     }
     protected void onSaveInstanceState(Bundle out){
         captureAnchor();
+        if(link!=null)out.putString("space",link.pin);
         out.putString("query",tools.query);out.putBoolean("stars",tools.stars);
         out.putString("album",album);out.putString("place",geoFilter);
         out.putString("anchor",anchorId);out.putInt("first",anchorIndex);out.putInt("top",anchorTop);
@@ -556,7 +560,7 @@ public class Main extends DriveUi {
     void updateStorage(){
         final Link current=link;
         if(current==null||registering)return;
-        if(!current.member.isEmpty()){storageDetail="个人库未启用第二盘备份，不能释放手机原件";return;}
+        if(!current.member.isEmpty()){storageDetail="可在 NAS 管理中心手动独立备份个人库，手机端不支持清理原件";return;}
         storageReader.execute(()->{
             String detail;
             try{detail=Storage.summary(new JSONObject(current.get("/storage")));}
@@ -600,7 +604,7 @@ public class Main extends DriveUi {
             });line(m);
         }
         info(m,KEY,"系统权限设置","管理媒体授权和相机权限",v->systemSettings());
-        gap(body,15);txt(body,"桃夭云盘 0.9  ·  仅直连，无中继",13,MUTED);
+        gap(body,15);txt(body,"桃夭云盘 0.9.1  ·  仅直连，无中继",13,MUTED);
         gap(body,8);report=txt(body,status,13,GREEN);
     }
     void remote(){tools.query="";tools.stars=false;cloudTab=true;filter=-1;album=geoFilter="";go(1);}
@@ -622,13 +626,13 @@ public class Main extends DriveUi {
         if(n==4){if(result==RESULT_OK){toast("已移到系统回收站，NAS 归档保留");safety.reset();scanLocal();}return;}
         if(result!=RESULT_OK||data==null)return;
         if(n==1){
+            if(Transfers.running||SafetyService.busy()||SyncJob.active.get()>0){toast("请等待当前任务结束后重新扫码");return;}
             perform("正在核对 NAS 证书…",()->{
                 Link next=new Link(this,data.getStringExtra("qr"));
                 synchronized(Link.lock){next.pair();}
                 ui.post(()->{
                     if(!live())return;
-                    schedule(false);safety.reset();extras.reset();liveIds.clear();Transfers.queue=Collections.emptyList();lib=null;online=false;oldNas=false;checking=false;requestGeneration++;epoch++;
-                    storageDetail="查看主盘、备份盘和任务进度";cloud=trash=Collections.emptyList();inTrash=supportsTrash=false;endPicking();status="";page=0;album="";filter=-1;cloudTab=false;open();
+                    schedule(false);Transfers.resetSpace();requestGeneration++;epoch++;recreate();
                 });
                 return "";
             },false);
@@ -1213,7 +1217,7 @@ public class Main extends DriveUi {
         List<Library.Doc> matches=new ArrayList<>();
         if(lib!=null)for(Library.Doc d:lib.docs)
             if(d.name.equals(f.name)&&d.size==f.size&&(d.type()==FOLDER||Build.VERSION.SDK_INT>=30))matches.add(d);
-        boolean canClean=matches.size()==1&&matches.get(0).type()!=FOLDER&&Build.VERSION.SDK_INT>=30;
+        boolean canClean=link!=null&&link.member.isEmpty()&&matches.size()==1&&matches.get(0).type()!=FOLDER&&Build.VERSION.SDK_INT>=30;
         String[] actions=canClean?new String[]{"在线查看","另存到手机","文件信息","校验并清理本地"}:
             new String[]{"在线查看","另存到手机","文件信息"};
         final int moveIndex=actions.length;

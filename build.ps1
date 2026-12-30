@@ -1,34 +1,26 @@
-﻿param([switch]$ApkOnly)
+﻿param([switch]$ApkOnly,[switch]$Unsigned)
 $ErrorActionPreference='Stop'
-Set-Location $PSScriptRoot
-function RunTool($tool){ & $tool @args; if($LASTEXITCODE -ne 0){throw "$tool failed"} }
-if(!$env:JAVA_HOME){$env:JAVA_HOME='C:\Temp\jmd-jdk17\jdk-17.0.20.1+1'}
-$env:Path="$env:JAVA_HOME\bin;$env:Path"
-$sdk="$env:LOCALAPPDATA\Android\Sdk"
-$bt="$sdk\build-tools\35.0.0"
-$jar="$sdk\platforms\android-36\android.jar"
-New-Item -ItemType Directory -Force release,build,build/app-v09|Out-Null
-Copy-Item -LiteralPath $jar -Destination build/android.jar -Force
-$jar="../build/android.jar"
-Set-Location android
-RunTool "$bt\aapt2.exe" compile --dir res -o ../build/res.zip
-RunTool "$bt\aapt2.exe" link -o ../build/base.apk -I $jar --manifest AndroidManifest.xml ../build/res.zip
-$src=(Get-ChildItem *.java).Name
-RunTool javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $jar -classpath "zxing.jar;$bt\core-lambda-stubs.jar" -d ../build/app-v09 @src
-Set-Location ../build
-RunTool jar cf app.jar -C app-v09 .
-RunTool java -cp "$bt\lib\d8.jar" com.android.tools.r8.D8 --min-api 26 --lib $jar --output . app.jar ../android/zxing.jar
-RunTool jar uf base.apk classes.dex
-RunTool "$bt\zipalign.exe" -f 4 base.apk aligned.apk
-$keys="$env:LOCALAPPDATA\TaoDrive-sign"
-New-Item -ItemType Directory -Force $keys|Out-Null
-if(!(Test-Path "$keys\release.p12")){
-$env:TAO_SIGN=[guid]::NewGuid().ToString('N')
-Set-Content "$keys\password" $env:TAO_SIGN -Encoding ascii
-RunTool keytool -genkeypair -alias tao -keyalg RSA -keysize 3072 -validity 10000 -dname 'CN=TaoDrive Local' -keystore "$keys\release.p12" '-storepass:env' TAO_SIGN
-}
-$env:TAO_SIGN=(Get-Content "$keys\password" -Raw).Trim()
-RunTool java -jar "$bt\lib\apksigner.jar" sign --ks "$keys\release.p12" --ks-pass env:TAO_SIGN --out ../release/TaoDrive.apk aligned.apk
-Set-Location ..
-if($ApkOnly){return}
-& "$PSScriptRoot\build-windows.ps1"
+Push-Location $PSScriptRoot
+$priorPass = $env:TAO_SIGN
+try {
+    if (!$env:JAVA_HOME) { $env:JAVA_HOME='C:\Temp\jmd-jdk17\jdk-17.0.20.1+1' }
+    $env:Path="$env:JAVA_HOME\bin;$env:Path"
+    & "$PSScriptRoot\build-android-test.ps1"
+    $stage=Join-Path $PSScriptRoot 'build\android-test'
+    New-Item -ItemType Directory -Force signing | Out-Null
+    Copy-Item -LiteralPath "$stage\original-aligned.apk" -Destination signing\original-aligned.apk -Force
+    if (!$Unsigned) {
+        $keys="$env:LOCALAPPDATA\TaoDrive-sign"
+        if (!(Test-Path -LiteralPath "$keys\release.p12") -or !(Test-Path -LiteralPath "$keys\password")) {
+            throw "Original signing key missing. Use -Unsigned to build without changing the signing identity."
+        }
+        $env:TAO_SIGN=(Get-Content -LiteralPath "$keys\password" -Raw).Trim()
+        $signer="$env:LOCALAPPDATA\Android\Sdk\build-tools\35.0.0\lib\apksigner.jar"
+        foreach($item in @(@{input="original";file="TaoDrive.apk"},@{input="test";file="TaoDrive-0.9.1-preview.apk"})) {
+            & java -jar $signer sign --ks "$keys\release.p12" --ks-pass env:TAO_SIGN --out "release\$($item.file)" "$stage\$($item.input)-aligned.apk"
+            if ($LASTEXITCODE) { throw "APK signing failed" }
+        }
+    }
+    $env:TAO_SIGN=$priorPass
+    if(!$ApkOnly){ & "$PSScriptRoot\build-windows.ps1" }
+} finally { $env:TAO_SIGN=$priorPass; Pop-Location }

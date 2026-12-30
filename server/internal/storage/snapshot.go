@@ -65,8 +65,14 @@ func (s snapshot) base(id string) string {
 	return "Trash/" + id
 }
 func (s snapshot) valid() error {
-	if len(s.items) == 0 || len(s.meta["identity.pem"]) == 0 {
+	if len(s.meta["identity.pem"]) == 0 {
 		return fmt.Errorf("原库为空或缺少身份信息")
+	}
+	return s.validMedia()
+}
+func (s snapshot) validMedia() error {
+	if len(s.items) == 0 {
+		return fmt.Errorf("原库为空")
 	}
 	for id := range s.items {
 		if s.base(id) == "Trash/"+id {
@@ -107,8 +113,11 @@ func capture() (snapshot, error) {
 			return s, e
 		}
 	}
+	return captureMedia(vault, s)
+}
+func captureMedia(baseDir string, s snapshot) (snapshot, error) {
 	for _, dir := range []string{"Archive", "Trash"} {
-		base := join(vault, dir)
+		base := join(baseDir, dir)
 		if e := folder(base, false); dir == "Trash" && os.IsNotExist(e) {
 			continue
 		} else if e != nil {
@@ -125,7 +134,11 @@ func capture() (snapshot, error) {
 				continue
 			}
 			if ext == ".json" || ext == ".stamp" || ext == ".skip" {
-				if e = s.read(dir + "/" + name); e != nil {
+				b, err := loadFile(join(base, name))
+				if err != nil {
+					return s, err
+				}
+				if e = s.add(dir+"/"+name, b); e != nil {
 					return s, e
 				}
 			}
@@ -137,7 +150,10 @@ func capture() (snapshot, error) {
 			}
 		}
 	}
-	return s, s.valid()
+	if baseDir == vault {
+		return s, s.valid()
+	}
+	return s, s.validMedia()
 }
 func (s snapshot) pack() ([]byte, error) {
 	var buf bytes.Buffer
@@ -182,6 +198,9 @@ func (m *Manager) backup(c config, all []volume) error {
 	if sum(s.meta["identity.pem"])[:16] != c.Vault {
 		return fmt.Errorf("归档身份已变化，请停止操作并核对原库")
 	}
+	return m.saveSnapshot(s, v, objects, versions, vault)
+}
+func (m *Manager) saveSnapshot(s snapshot, v volume, objects, versions, baseDir string) error {
 	b, e := s.pack()
 	if e != nil {
 		return e
@@ -189,7 +208,7 @@ func (m *Manager) backup(c config, all []volume) error {
 	var todo []string
 	var total, need int64
 	for id, m := range s.items {
-		st, err := regular(pool.Path(join(vault, s.base(id)+".data")))
+		st, err := regular(pool.Path(join(baseDir, s.base(id)+".data")))
 		if err != nil {
 			return err
 		}
@@ -206,8 +225,8 @@ func (m *Manager) backup(c config, all []volume) error {
 		if err != nil {
 			return err
 		}
-		if f.Size() != m.Size {
-			return fmt.Errorf("备份文件长度异常，已停止以保护旧副本 %s", id)
+		if f.Size() != m.Size || (baseDir != vault && !matches(join(objects, id+".data"), id)) {
+			return fmt.Errorf("备份文件校验异常，已停止以保护旧副本 %s", id)
 		}
 	}
 	fmt.Printf("共 %d 个原件（%.2f GiB），本次新增 %d 个（%.2f GiB），可用 %.2f GiB\n", len(s.items), gi(total), len(todo), gi(need), gi(v.Free))
@@ -217,7 +236,7 @@ func (m *Manager) backup(c config, all []volume) error {
 	m.plan(len(s.items), len(todo), need)
 	var n int64
 	for i, id := range todo {
-		if e = m.copyData(pool.Path(join(vault, s.base(id)+".data")), join(objects, id+".data"), id); e != nil {
+		if e = m.copyData(pool.Path(join(baseDir, s.base(id)+".data")), join(objects, id+".data"), id); e != nil {
 			return e
 		}
 		m.finishedFile()

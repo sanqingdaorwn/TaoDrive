@@ -44,6 +44,7 @@ type userView struct {
 }
 type directoryView struct {
 	Users   []userView
+	Busy    bool
 	Result  outcome
 	Warning string
 }
@@ -52,6 +53,7 @@ type accounts struct {
 	root, pin string
 	local     bool
 	entries   map[string]*account
+	busy      bool
 	result    outcome
 	warning   string
 }
@@ -210,7 +212,7 @@ func (a *accounts) attach(p profile, create bool) error {
 func (a *accounts) snapshot() directoryView {
 	a.RLock()
 	defer a.RUnlock()
-	view := directoryView{Result: a.result, Warning: a.warning}
+	view := directoryView{Busy: a.busy, Result: a.result, Warning: a.warning}
 	for _, u := range a.entries {
 		view.Users = append(view.Users, userView{u.profile, u.drive.members()})
 	}
@@ -231,6 +233,40 @@ func (a *accounts) command(encoded string) {
 	}
 	a.Lock()
 	defer a.Unlock()
+	if a.busy {
+		return
+	}
+	if c.Op == "backup" || c.Op == "restore" {
+		u := a.entries[c.ID]
+		if u == nil || !accountID.MatchString(c.ID) {
+			a.result = outcome{c.Request, c.ID, "请选择独立用户", false}
+			return
+		}
+		d := u.drive
+		manager := a.entries["owner"].drive.storage
+		a.busy = true
+		a.result = outcome{c.Request, c.ID, "硬盘任务进行中，请等待完成", false}
+		go func() {
+			msg, err := manager.Member(c.ID, c.Op == "restore", func(lock bool) {
+				if lock {
+					d.upload.Lock()
+					d.bins.Lock()
+				} else {
+					d.bins.Unlock()
+					d.upload.Unlock()
+				}
+			})
+			if err != nil {
+				msg = "操作失败，请勿使用未完成副本。" + err.Error()
+			}
+			log.Printf("用户 %s %s %s", c.ID, c.Op, msg)
+			a.Lock()
+			a.busy = false
+			a.result = outcome{c.Request, c.ID, msg, err == nil}
+			a.Unlock()
+		}()
+		return
+	}
 	id, err := a.execute(c)
 	a.result = outcome{c.Request, id, "操作完成", err == nil}
 	if err != nil {
@@ -310,7 +346,7 @@ func (a *accounts) issue(u *account) error {
 	if err != nil {
 		return err
 	}
-	warn := "该设备可读写此用户的所有文件。新用户库不在主库的双盘备份范围内。手机请用支持多用户的新版。"
+	warn := "该设备可读写此用户的所有文件。独立用户需在本机管理端手动备份。手机请用支持多用户的新版。"
 	if u.ID == "owner" {
 		warn = "主用户可以访问原有归档及存储管理。请勿把该码发给其他用户。"
 	}

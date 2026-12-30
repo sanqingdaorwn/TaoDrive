@@ -1,18 +1,13 @@
-# 桃夭云盘 TaoDrive 0.9 技术设计与工程交接说明（TSD）
+﻿# 桃夭云盘 0.9.1 · 技术交接与文件索引
 
-**交接对象**　下一位开发者或 AI。本文放在工程根目录，路径均相对此目录。记录的是 0.9 代码与交付结构，未做真机、真实 NAS 或数据恢复验收。文档编写时目录有 105 个文件，本文另计。
+## 1. 版本与新增入口
 
-## 1. 接手先看这里
+基于带 TaoClient、同端口多用户与 SafetyService 的 0.9 交付。源码路径相对工程目录，安装包及恢复边界见《使用与交接》。手机客户端版本号 10，包名 cn.taodrive，独立预览包为 cn.taodrive.preview091。
 
-| 你要做什么 | 从哪里开始 |
-| --- | --- |
-| 安装安卓客户端 | [TaoDrive-0.9.apk](./TaoDrive-0.9.apk)，包名 `cn.taodrive`，versionCode 9，Android 8 起 |
-| 安装 Windows x64 服务端 | [TaoDrive-Windows-0.9.zip](./TaoDrive-Windows-0.9.zip)，解压后运行 `TaoDesk.exe`，它会启动同目录的 `TaoDrive.exe` |
-| 继续开发 | 直接编辑本目录的 `android/`、`desktop/` 和 `server/`。另附 [TaoDrive-source-0.9.zip](./TaoDrive-source-0.9.zip) 为打包时的源码快照，不会跟随编辑自动更新。完整交接请保留整个文件夹，包括本文、工具和说明 |
-| 升级现用电脑 | 先读 [升级前先读](./release/升级前先读.txt) 和 [存储与备份](./release/存储与备份.txt)。已有约 用户资料，部分手机原件已删除。禁止用现有归档做试验 |
-| 查功能或定位问题 | 第 2 节按流程查两端代码。第 3 至 7 节按文件查职责。第 8 节说明编译和发布，第 9 节说明数据保护 |
-
-**三个程序、两个安装包。** 手机用 Java 编写。Windows 包内的 C# 管理端负责窗口、配置和进程管理，Go 服务端负责网络、文件与备份。Windows 上还有一套旧的独立备份工具，正常使用 0.9 无需启动它。软件采用手机直接连接 NAS 的方案，无中继或集中账户服务器。
+- client/Client.cs 管理账号、筛选、文件夹拖入、预览与传输重试。client/DriveApi.cs 负责凭据保存、配对、接口请求和传输校验。client/TaoClient.ico 为图标。release/TaoClient.exe 可独立运行。
+- desktop/Users.cs 管理用户与备份，server/users.go 在同一端口按用户标识路由并检查完整凭据。管理指令由本机控制通道发起。主库位于 TaoVault，普通用户位于 TaoUsers/<用户编号>，账号表在 Catalog/Library.sqlite，不可当缓存删除。member.go 负责普通用户独立备份和恢复，主库任务不包含普通用户。
+- android/SafetyService.java 在前台服务中执行检查、暂停、断点与通知。android/Safety.java 管理状态和释放前复核。主用户与普通用户不能共用核验结果，TLS 证书相同也不代表相同账号。
+- QA 源码包括 server/users_test.go、server/internal/pool/users_test.go、server/windows_client_test.go、qa/ClientFlow.cs、qa/control_flow.py、qa/SafetyFlowTest.java。qa/windows-tests.ps1 和 qa/android-tests.ps1 为历史测试入口。
 
 ## 2. 功能、调用路径和边界
 
@@ -29,7 +24,7 @@
 | 检查副本、释放手机空间 | Safety → Link → Android 系统回收站 | `/safety` 对应 internal/storage/safety.go。必须区分近期核验记录与本次实际核验，详见第 9 节 |
 | 备份硬盘、定时备份、历史恢复 | Storage | `/storage` 进入 internal/storage/。NAS 本机执行复制和恢复。独立备份盘与存放原件的扩展盘用途不同 |
 | 应用锁、保险箱、外观 | Privacy、SafeBox、DriveUi | 应用锁依赖系统凭据或支持的生物识别。保险箱在手机加密后上传独立副本，单个文件上限 32 MiB，原明文保留，文件名可能可见，密码丢失无法找回 |
-| 设备管理、性能和扩容 | Spaces、Storage | TaoDesk.cs、Advanced.cs 与 Go 控制逻辑协作。同一空间的已配对设备共享管理权限。独立空间各用一套目录、身份、端口和进程，无 Windows 账户级隔离 |
+| 设备管理、性能和扩容 | Spaces、Storage | TaoDesk.cs、Advanced.cs 与 Go 控制逻辑协作。只有主用户具有存储管理权限。普通用户共用端口、各自独立存储。独立空间各用一套目录、身份、端口和进程，无 Windows 账户级隔离 |
 | 软件更新 | Spaces 请求 `/updates` | extras.go、Upgrade.cs 从管理员维护的本机 Updates 目录发现新包，Windows 更新可保留旧 EXE。没有公共更新源。仅放入可信安装文件 |
 
 ## 3. 安卓客户端逐文件索引
@@ -104,12 +99,13 @@
 | internal/storage/restore.go | 读取备份版本，按文件或整库恢复到新目录，区别于 NAS 回收站还原 |
 | internal/storage/safety.go | 最新备份匹配、逐文件重新核验、备份只读保护、历史版本整理和撤回 |
 
-## 5. 发布目录 release/ 与旧备份工具
+## 5. 发布目录 release/
 
 | 文件 | 职责 |
 | --- | --- |
 | release/TaoDrive.apk | 编译签名后的安卓安装包，根目录另提供带版本号的副本 |
 | release/TaoDrive.apk.idsig | APK 增量安装签名辅助数据，普通安装只需 APK，不含签名私钥 |
+| release/00-一键启动服务端.cmd | NAS 用户启动入口。确认两个程序齐全后从脚本所在目录启动管理中心，由管理中心拉起后台服务。 |
 | release/TaoDesk.exe | Windows 图形管理端，正常启动入口 |
 | release/TaoDrive.exe | 真正处理网络和存储的 Go 服务。已由管理端启动时不要再运行一份 |
 | release/tools/ffmpeg.exe | 64 位视频处理程序，生成视频封面和转码文件。更新时保持 tools 的相对路径 |
@@ -119,11 +115,6 @@
 | release/升级前先读.txt | 现有库升级、数据保护、清理条件与相册操作说明 |
 | release/存储与备份.txt | 备份盘设置、历史版本、单文件与整库恢复、扩展盘注意事项 |
 | release/核验归档.cmd | 手动调用归档核验的 Windows 脚本 |
-| release/备份预留.json | 早期空配置样例。当前已集成备份管理，不要用此文件覆盖运行中的 TaoBackup.json |
-| backup-tool/TaoBackup.go | 旧独立备份工具的命令行入口和操作流程 |
-| backup-tool/disk.go、backup-tool/snapshot.go | 旧工具的磁盘与路径处理、快照和备份逻辑。0.9 集成实现位于 server/internal/storage/ |
-| backup-tool/TaoBackup.exe | 已编译的旧独立工具。需要救援时先读说明，避免与集成任务同时写同一备份库 |
-| backup-tool/备份设置说明.txt、backup-tool/启动云盘和自动备份.cmd | 旧工具使用说明及原双程序启动脚本。正常 0.9 部署只启动 TaoDesk.exe |
 
 ## 6. 根目录的其余文件与 QA
 
@@ -133,7 +124,6 @@
 | build-apk.ps1 | 仅构建安卓端的快捷脚本 |
 | CheckQR.java | 测试用二维码读取辅助程序，依赖 ZXing |
 | selftest.py | 旧版隔离环境中的服务和通信自测脚本，依赖 build/isolated 等本地目录 |
-| 首页预览.png、授权页预览.png、云端列表预览.png、云端网格预览.png | 首页、授权、列表、网格的界面参考图，可能比当前代码早 |
 | qa/build.gradle、qa/settings.gradle | 测试工程的 Gradle 配置与工程设置，不负责正式 APK 的构建 |
 | qa/run.ps1 | QA 脚本入口 |
 | qa/MediaFlowTest.java | 权限、配对、媒体分类、选择上传、NAS 独有照片、目录排序、缩放和续传相关测试 |
@@ -141,48 +131,20 @@
 | qa/upgrade_test.py | 最初为 0.3 到 0.4 编写的隔离升级脚本。两个 Python 脚本默认引用旧版 build/v03，需另备基线 |
 | qa/build/reports/problems/problems-report.html | 已存在的 Gradle 问题报告，不能作为本版本测试结论 |
 
-### 7. QA 自动生成文件
+## 7. 构建与交付
 
-下面这些路径相对于 `qa/.gradle/`，是工程副本中附带的本机缓存，无需手工修改或用于发布。
+Windows x64 环境需 .NET Framework 4.8、Go 1.26.4、JDK 17、Android SDK platform 36、Build Tools 35.0.0。设置 JAVA_HOME，SDK 默认在 %LOCALAPPDATA%\Android\Sdk。
 
-| 路径 | 用途 |
-| --- | --- |
-| 8.13/gc.properties、vcs-1/gc.properties | Gradle 与版本控制缓存的清理状态 |
-| 8.13/checksums/checksums.lock、md5-checksums.bin、sha1-checksums.bin | 同一 checksums 目录中的锁和两种校验值缓存 |
-| 8.13/executionHistory/executionHistory.bin、executionHistory.lock | 同一目录中的任务执行历史数据库及锁 |
-| 8.13/fileChanges/last-build.bin | 最近一次构建的文件变更状态 |
-| 8.13/fileHashes/fileHashes.bin、fileHashes.lock | 文件摘要缓存及其锁 |
-| buildOutputCleanup/buildOutputCleanup.lock、cache.properties、outputFiles.bin | 构建输出清理锁、属性及输出文件清单 |
+- build.ps1 编译两个安卓变体并用本机既有密钥签名，随后调用 build-windows.ps1。缺少密钥时用 build.ps1 -Unsigned。不要发布遗留旧包。
+- build-android-test.ps1 负责资源和 DEX 编译、不同包名及对齐。signing/original-aligned.apk 为原包名未签名产物，说明见 signing/说明.txt。密钥和口令在发布机 %LOCALAPPDATA%\TaoDrive-sign 内，不得打包。
+- build-windows.ps1 编译管理端、电脑端和服务端。源码包不含视频工具，请从 Windows ZIP 复制 tools 至 release/。
+- package.ps1 在签名和 Windows 构建后使用。向工程上一级写入两个 APK、TaoClient.exe、两个 ZIP 和文档。
 
-## 8. 如何重新编译与发版
+## 8. 维护时必须理解的数据边界
 
-1. 使用 Windows x64 和 PowerShell，工作目录设为包含本文的文件夹。准备 JDK 17 并配置 `JAVA_HOME`，否则脚本会使用开发机上的固定路径。
-2. 脚本从 `%LOCALAPPDATA%\Android\Sdk` 读取 Android SDK，依赖 platform android-36 和 Build Tools 35.0.0。C# 使用 .NET Framework 64 位的 csc.exe。Go 模块声明 1.26.4，需要本机有对应工具链与依赖缓存或可访问依赖源。
-3. 按目标任选下方命令。构建会写入 build/ 与 release/，不自动重新生成根目录带版本号的 ZIP 和 APK。
-
-```powershell
-# 构建手机端和 Windows 两个程序
-.\build.ps1
-
-# 只构建手机端
-.\build-apk.ps1
-
-# 只构建 Windows 后台服务，在工程根目录执行
-Push-Location .\server
-go build -trimpath -o ..\release\TaoDrive.exe .
-Pop-Location
-```
-
-**签名交接。** 原机签名文件放在 `%LOCALAPPDATA%\TaoDrive-sign\`，没有放进交接目录。脚本在缺少原密钥时会生成新密钥。异机新签名无法直接覆盖现有同包名 APK。让原持有人在可信环境完成正式签名，勿把密钥、口令或 NAS 私钥发给 AI。无需为开发而卸载用户已配对的正式版。
-
-**发版同步。** 修改 AndroidManifest.xml 的 versionCode 与 versionName，同时搜索 Spaces.java、Upgrade.cs 和服务端更新逻辑中的版本判断。手动更新根目录版本包，Windows ZIP 保留两个 EXE、tools/、说明、许可证和核验脚本。已配对用户的本地更新目录命名示例为 `Updates/TaoDrive-10.apk`、`Updates/10/TaoDrive.exe` 和 `Updates/10/TaoDesk.exe`。该目录由管理员维护，不能放入来源不明的程序。
-
-## 9. 维护时必须理解的数据边界
-
-- **先保全现有库。** 生产 NAS 上的 `TaoVault/`、`TaoBackup.json`、`TaoBackup-state.json`、第二盘 `TaoDriveBackup/` 以及扩展盘 `TaoDrivePool/` 是运行数据。交给 AI 的工程不需要携带任何真实照片、配对令牌、二维码或 identity.pem。操作前保留独立可恢复的副本。升级退出旧程序后只更换程序及工具，保留原目录与配置。
+- **先保全现有库。** 生产 NAS 上的 TaoUsers、 `TaoVault/`、`TaoBackup.json`、`TaoBackup-state.json`、第二盘 `TaoDriveBackup/` 以及扩展盘 `TaoDrivePool/` 是运行数据。交给 AI 的工程不需要携带任何真实照片、配对令牌、二维码或 identity.pem。操作前保留独立可恢复的副本。升级退出旧程序后只更换程序及工具，保留原目录与配置。
 - **原件、目录、缓存分开。** TaoVault/Archive 下以内容 SHA-256 标识归档，.data 是原件，.json 是关联信息，.part 是未完成的上传。Catalog 保存来源与组织信息，Trash 是 NAS 回收站。启用扩展盘后必须通过 internal/pool 解析原件位置，保留主库 Volumes.json 和所有扩展卷。旧版可能找不到分散的文件，不可直接降级。
 - **备份不是目录复制。** TaoDriveBackup 中 Objects 存内容，Snapshots 存各版本索引。保留数 0 表示全部保留。整理后 Retired 仍占空间，支持撤回整理。只读属性不能抵御有权限的恶意修改。历史恢复会生成 Recovered-日期时间 目录，避免直接覆盖在用库。
 - **绿色仅代表近期检查结果。** 灰色为未确认，蓝色为传输中，黄色为待核验，绿色为近期核验通过，红色为异常，云端标记说明当前授权范围内未匹配到手机原件。释放空间必须重新读取手机原件、NAS 原件和独立备份盘副本核对 SHA-256。任一不可读、版本不匹配或离线都应停止该文件的清理。只有 Android 11 及以上支持的媒体库项目，才请求用户通过系统确认移入手机回收站。不得把缓存状态、重复文件记录、同盘分类或已上传当作双盘备份证明。
 - **要区分手机清理、NAS 删除与备份整理。** 三条路径各有独立作用范围。仍参加 Syncthing 双向同步的手机文件，删除可能经其他软件传播。保留主动确认，禁止自动删除唯一副本。
-- **交付状态。** 0.9 已编译打包，按用户要求未进行实机、吞吐、备份恢复或升级验收。历史测试代码和缓存不代表测试通过。后续开发默认维持纯 P2P、兼容现有库，未经用户授权不连接生产 NAS、执行测试或清理资料。
-
+- **交付状态。** 0.9.1 已编译打包，按用户要求未进行实机、吞吐、备份恢复或升级验收。历史测试代码和缓存不代表测试通过。后续开发默认维持纯 P2P、兼容现有库，未经用户授权不连接生产 NAS、执行测试或清理资料。

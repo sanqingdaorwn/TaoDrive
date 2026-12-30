@@ -2,11 +2,11 @@
 
 通过局域网或可达的公网 IPv6，在 Windows NAS 与 Android 手机之间直接传输文件。无需中继服务。
 
-**当前源码版本 0.9**　[下载服务端和客户端](https://github.com/sanqingdaorwn/TaoDrive/releases/tag/v0.9)　[全部发行版](https://github.com/sanqingdaorwn/TaoDrive/releases)
+**当前源码版本 0.9.1**　[下载服务端和客户端](https://github.com/sanqingdaorwn/TaoDrive/releases/tag/v0.9.1)　[全部发行版](https://github.com/sanqingdaorwn/TaoDrive/releases)
 
 ## 开始使用
 
-1. 解压 Windows 服务端，打开 TaoDesk.exe。TaoDrive.exe 为托管的后台服务。
+1. 全新安装请解压 Windows 服务端，双击「00-一键启动服务端.cmd」，保留 tools。TaoClient 是普通电脑客户端。
 2. 安装与原应用签名和渠道相同的 APK。首次使用时在同一局域网配对，再选择要归档的文件。
 3. 保留手机原件和独立可用的备份。程序升级包不包含用户资料。
 
@@ -14,6 +14,7 @@
 
 | 版本 | 变更 |
 | --- | --- |
+| [0.9.1](https://github.com/sanqingdaorwn/TaoDrive/releases/tag/v0.9.1) | 双渠道与一键启动 |
 | [0.9](https://github.com/sanqingdaorwn/TaoDrive/releases/tag/v0.9) | 多用户交付预览 |
 | [0.8](https://github.com/sanqingdaorwn/TaoDrive/releases/tag/v0.8) | 归档管理 |
 | [0.7](https://github.com/sanqingdaorwn/TaoDrive/releases/tag/v0.7) | 视频浏览 |

@@ -31,6 +31,10 @@ public final class Transfers extends Service {
         });
         finished.clear();queue=new ArrayList<>(docs);
     }
+    static void resetSpace(){
+        queue=Collections.emptyList();uploading.clear();finished.clear();line="";
+        if(!SafetyService.busy())SafetyService.current=null;
+    }
     static void begin(Main a){
         if(running)return;
         SharedPreferences p=a.prefs;

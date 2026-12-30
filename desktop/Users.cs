@@ -18,13 +18,13 @@ partial class Desk {
         public override string ToString(){return "  "+Name+(Disabled?"    · 已停用":"");}
     }
     void Users(){
-        using(var f=new Form{Text="桃夭云盘  ·  用户管理",StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(806,540),
+        using(var f=new Form{Text="桃夭云盘  ·  用户管理",StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(806,600),
               FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=Paper,ForeColor=Ink,Font=Font,AutoScroll=true})
         using(var clock=new System.Windows.Forms.Timer{Interval=600}){
             TextAt(f,"用户管理",22,12,165,45,17,Ink,true);
             TextAt(f,"同一个服务和端口，每位用户拥有独立的数据库和文件。",189,17,586,36,10,Grey,false);
             Panel left=new Panel{Bounds=new Rectangle(22,68,223,382),BackColor=Color.White};
-            Panel right=new Panel{Bounds=new Rectangle(258,68,526,382),BackColor=Color.White};
+            Panel right=new Panel{Bounds=new Rectangle(258,68,526,435),BackColor=Color.White};
             f.Controls.AddRange(new Control[]{left,right});
             var users=new ListBox{Bounds=new Rectangle(12,15,199,232),BorderStyle=BorderStyle.None,IntegralHeight=false,
                 Font=new Font("Microsoft YaHei UI",11),ForeColor=Ink,HorizontalScrollbar=true};
@@ -37,8 +37,8 @@ partial class Desk {
             TextAt(right,"已配对设备",18,145,175,27,10,Ink,true);
             var devices=new ListBox{Bounds=new Rectangle(17,181,490,115),IntegralHeight=false,HorizontalScrollbar=true,BackColor=Paper,BorderStyle=BorderStyle.None,ForeColor=Ink};
             right.Controls.Add(devices);
-            var status=TextAt(f,"输入新用户名称，点击「创建用户」。已有用户可直接选择。",22,452,758,41,10,Green,false);
-            TextAt(f,"主用户沿用原库及原备份设置。其他用户的文件需单独备份。停用和撤销只阻止新请求。",22,492,775,30,9,Grey,false);
+            var status=TextAt(f,"输入新用户名称，点击「创建用户」。已有用户可直接选择。",22,506,758,46,10,Green,false);
+            TextAt(f,"独立用户仅手动备份原件、回收站与文件记录。恢复到程序旁的新目录，不覆盖原库，不恢复设备凭据。",22,556,775,30,9,Grey,false);
             string pending="",op="",selected="",deviceTag="",fingerprint="";
             DateTime sent=DateTime.MinValue;
             Func<UserRow> current=()=>users.SelectedItem as UserRow;
@@ -72,6 +72,13 @@ partial class Desk {
                 if(MessageBox.Show(f,"撤销「"+u.Name+"」的设备 "+id+" ？重新连接需要新的配对码。","撤销设备",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
                 request("revoke",id);
             });
+            var backup=Btn(right,"备份此用户",17,377,188,()=>request("backup",""),true);
+            var restore=Btn(right,"恢复最新副本",289,377,214,()=>{
+                var u=current();if(u==null||u.ID=="owner")return;
+                if(MessageBox.Show(f,"将「"+u.Name+"」的最新备份恢复到程序旁的新文件夹。原库不变，副本不会自动上线。继续吗？","恢复独立副本",MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK)return;
+                request("restore","");
+            });
+            bool busy=false;
             Action paint=()=>{
                 var row=current();
                 if(row==null)return;
@@ -94,21 +101,33 @@ partial class Desk {
                     devices.EndUpdate();deviceTag=key;
                 }
                 toggle.Text=row.Disabled?"启用用户":"停用用户";
-                toggle.Enabled=rename.Enabled=!owner&&pending=="";
-                invite.Enabled=!row.Disabled&&pending=="";
-                revoke.Enabled=pending==""&&devices.SelectedIndex>=0;
-                create.Enabled=pending=="";
+                backup.Enabled=restore.Enabled=toggle.Enabled=rename.Enabled=!owner&&!busy&&pending=="";
+                invite.Enabled=!busy&&!row.Disabled&&pending=="";
+                revoke.Enabled=!busy&&pending==""&&devices.SelectedIndex>=0;
+                create.Enabled=!busy&&pending=="";
             };
             users.SelectedIndexChanged+=(s,e)=>{if(current()!=null){deviceTag="";paint();}};
-            devices.SelectedIndexChanged+=(s,e)=>{revoke.Enabled=pending==""&&devices.SelectedIndex>=0;};
+            devices.SelectedIndexChanged+=(s,e)=>{revoke.Enabled=!busy&&pending==""&&devices.SelectedIndex>=0;};
             Action refresh=()=>{
                 var a=Map(latest,"Accounts");
                 if(!a.ContainsKey("Users")){status.Text="等待多用户服务启动，请确认两个服务端程序均已更新。";return;}
                 var result=Map(a,"Result");
-                if(pending!=""&&pending==S(result,"Request")){
+                busy=S(a,"Busy")=="True";
+                if(busy){
+                    status.Text="正在处理独立用户硬盘任务，请等待完成。";
+                    status.ForeColor=Green;
+                    sent=DateTime.Now;
+                }else if(pending!=""&&pending==S(result,"Request")){
                     bool ok=S(result,"OK")=="True";pending="";
                     status.ForeColor=ok?Green:Color.Firebrick;
                     status.Text=S(result,"Message");
+                    if(op=="backup"||op=="restore"){
+                        string details=status.Text;
+                        status.Text=ok?"操作成功，详细路径见运行记录。":"操作失败，详情见运行记录。";
+                        clock.Stop();
+                        MessageBox.Show(f,details,op=="backup"?"用户备份":"用户恢复",MessageBoxButtons.OK,ok?MessageBoxIcon.Information:MessageBoxIcon.Error);
+                        clock.Start();
+                    }
                     if(ok){
                         selected=S(result,"ID");fingerprint="";
                         if(op=="create"||op=="rename"){input.Clear();status.Text=op=="create"?"创建成功。点击「生成配对码」连接电脑或手机。":"名称已更新。";}

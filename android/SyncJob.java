@@ -4,9 +4,12 @@ import android.app.job.*;
 import android.content.SharedPreferences;
 
 public class SyncJob extends JobService {
+    static final java.util.concurrent.atomic.AtomicInteger active=new java.util.concurrent.atomic.AtomicInteger();
     volatile Thread task;
     public boolean onStartJob(JobParameters p) {
+        active.incrementAndGet();
         task=new Thread(()->{
+            try{
             boolean retry=false;
             SharedPreferences prefs=getSharedPreferences("vault",0);
             String message="";
@@ -26,6 +29,7 @@ public class SyncJob extends JobService {
                     .putLong("reportTime",System.currentTimeMillis()).apply();
                 jobFinished(p,retry);
             }
+            }finally{active.decrementAndGet();}
         },"TaoDrive-periodic");
         task.start();
         return true;

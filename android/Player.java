@@ -144,7 +144,7 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
             link=new Link(this,null);
             if(!link.pin.equals(in.getStringExtra("pin")))throw new IllegalStateException();
         }catch(Exception e){toast("配对信息已变更，请重新打开");finish();return;}
-        prefs=getSharedPreferences("player-resume",0);
+        prefs=getSharedPreferences(link.member.isEmpty()?"player-resume":"player-resume-"+link.pin,0);
         queue=pending;
         video=in.getBooleanExtra("video",true);
         if(queue==null||!queue.token.equals(in.getStringExtra("queue"))){

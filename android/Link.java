@@ -406,6 +406,7 @@ class Link {
  }
  void releaseFolder(Doc doc,String id)throws Exception {
     synchronized(lock){
+        if(!member.isEmpty()||!current())throw new IOException("当前空间不能清理手机原件");
         if(doc.group!=Groups.CUSTOM)throw new IOException("请选择自定义目录中的文件");
         verify(doc,id);
         if(!DocumentsContract.deleteDocument(ctx.getContentResolver(),doc.uri))

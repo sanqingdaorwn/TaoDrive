@@ -21,7 +21,7 @@ namespace TaoClient {
         public string pair {get;set;}
         public string last {get;set;}
         public string Identity {get{return pin+"."+user;}}
-        public override string ToString(){return name+"  ·  "+pin.Substring(0,6);}
+        public override string ToString(){return name+"  ·  "+user.Substring(0,Math.Min(6,user.Length))+" @ "+pin.Substring(0,6);}
     }
     public sealed class Entry {
         public string ID {get;set;}
@@ -237,8 +237,8 @@ namespace TaoClient {
                 if(reply.Changed!=rows.Length)throw new IOException("部分文件状态已改变，请刷新后检查。");
             }
         }
-        internal void Upload(string path,Action<string,long,long> progress,CancellationToken token){
-            string name=Path.GetFileName(path);
+        internal void Upload(string path,string folder,Action<string,long,long> progress,CancellationToken token){
+            if(Encoding.UTF8.GetByteCount(folder)>2048)throw new IOException("来源目录过长。");string name=Path.GetFileName(path);
             using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,262144,FileOptions.SequentialScan)){
                 long size=file.Length;
                 if(size<=0||size>(1L<<40))throw new IOException("服务端仅接受非空且不超过 1 TiB 的文件。");
@@ -270,7 +270,7 @@ namespace TaoClient {
                 progress("核对原件",size,size);
                 if(ack.offset!=size||Decode<Ack>(Send("GET","/verify?id="+id,null,token)).verified!=id)
                     throw new IOException("NAS 校验失败，手机和电脑原件均保留。");
-                var info=new {ID=id,Folder="电脑上传",Media=Entry.TypeFor(name),Modified=(long)(File.GetLastWriteTimeUtc(path)-new DateTime(1970,1,1)).TotalMilliseconds};
+                var info=new {ID=id,Folder=folder,Media=Entry.TypeFor(name),Modified=(long)(File.GetLastWriteTimeUtc(path)-new DateTime(1970,1,1)).TotalMilliseconds};
                 Send("POST","/sources",Encode(new[]{info}),token);
             }
         }
@@ -313,3 +313,4 @@ namespace TaoClient {
         }
     }
 }
+
