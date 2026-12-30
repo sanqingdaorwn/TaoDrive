@@ -134,7 +134,7 @@ partial class Desk:Form {
     }
     const string runKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     Desk(bool silent){
-        Text="桃夭云盘 0.9.3  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
+        Text="桃夭云盘 0.9.4  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
         StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
         ClientSize=new Size(890,696);FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
         TextAt(this,"桃夭云盘",26,13,210,43,20,Ink,true);state=TextAt(this,"正在启动…",200,19,170,35,10,Green,true);
@@ -159,11 +159,12 @@ partial class Desk:Form {
         });
         weekly=new CheckBox{Text="每周核验原件和备份",Bounds=new Rectangle(20,89,210,29)};ops.Controls.Add(weekly);
         weekly.CheckedChanged+=(s,e)=>{if(!syncing)Send(weekly.Checked?"weekly-on":"weekly-off");};
-        boot=new CheckBox{Text="登录 Windows 后自动启动",Bounds=new Rectangle(247,89,290,29)};ops.Controls.Add(boot);
+        boot=new CheckBox{Text="登录 Windows 后自动启动",Bounds=new Rectangle(240,89,245,29)};ops.Controls.Add(boot);
         using(var k=Registry.CurrentUser.OpenSubKey(runKey)){boot.Checked=k!=null&&k.GetValue(BootName())!=null;}
         boot.CheckedChanged+=(s,e)=>{try{using(var k=Registry.CurrentUser.CreateSubKey(runKey)){
             if(boot.Checked)k.SetValue(BootName(),"\""+Application.ExecutablePath+"\" --tray");else k.DeleteValue(BootName(),false);
         }}catch(Exception ex){Log(ex.Message);}};
+        Btn(ops,"客户端更新管理",488,86,153,MobileUpdates);
         notice=TextAt(ops,"关闭窗口后继续在托盘运行。",18,120,620,34,9,Grey,false);
         TextAt(this,"运行记录",28,475,300,32,11,Ink,true);
         logs=new TextBox{Multiline=true,ScrollBars=ScrollBars.Vertical,Bounds=new Rectangle(26,510,836,132),ReadOnly=true,ForeColor=Ink,BackColor=Color.White,BorderStyle=BorderStyle.None,Font=new Font("Microsoft YaHei UI",9)};Controls.Add(logs);

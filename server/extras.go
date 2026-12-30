@@ -49,7 +49,7 @@ func (d *Drive) rotate() {
 		}
 	}
 }
-func (d *Drive) updates(w http.ResponseWriter, r *http.Request) {
+func (d *Drive) legacyUpdates(w http.ResponseWriter, r *http.Request) {
 	dir := filepath.Join(d.programDir(), "Updates")
 	entries, _ := os.ReadDir(dir)
 	v := 9

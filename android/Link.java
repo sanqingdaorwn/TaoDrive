@@ -106,11 +106,7 @@ class Link {
     int status=u.getResponseCode();
     if(status!=wanted)throw new IllegalStateException("NAS HTTP "+status+(status==401||status==403?" · 请重新配对":status==409?" · 请重新同步以续传":""));
  }
- byte[] request(String path,byte[] body,long start,int count)throws Exception{
-    return request(path,body,start,count,null);
- }
- byte[] request(String path,byte[] body,long start,int count,RemoteMedia source)throws Exception{
-    if(offline&&path.startsWith("/thumb?"))throw new IOException("离线缓存");
+ LinkedHashSet<String> routes()throws Exception{
     JSONArray a=cfg.getJSONArray("hosts");LinkedHashSet<String> all=new LinkedHashSet<>();
     String preferred=localFirst();
     if(!preferred.isEmpty())all.add(preferred);
@@ -125,6 +121,15 @@ class Link {
         }catch(Exception ignored){}
     }
     for(int i=0;i<a.length();i++)all.add(a.getString(i));
+    return all;
+ }
+ byte[] request(String path,byte[] body,long start,int count)throws Exception{
+    return request(path,body,start,count,null);
+ }
+ byte[] request(String path,byte[] body,long start,int count,RemoteMedia source)throws Exception{
+    if(offline&&path.startsWith("/thumb?"))throw new IOException("离线缓存");
+    String preferred=localFirst();
+    LinkedHashSet<String> all=routes();
     Exception last=null;
     for(String h:all){
         HttpsURLConnection u=null;

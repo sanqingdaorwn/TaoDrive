@@ -613,7 +613,7 @@ public class Main extends DriveUi {
             });line(m);
         }
         info(m,KEY,"系统权限设置","管理媒体授权和相机权限",v->systemSettings());
-        gap(body,15);txt(body,"桃夭云盘 0.9.3  ·  仅直连，无中继",13,MUTED);
+        gap(body,15);txt(body,"桃夭云盘 0.9.4  ·  仅直连，无中继",13,MUTED);
         gap(body,8);report=txt(body,status,13,GREEN);
     }
     void remote(){tools.query="";tools.stars=false;cloudTab=true;filter=-1;album=geoFilter="";go(1);}

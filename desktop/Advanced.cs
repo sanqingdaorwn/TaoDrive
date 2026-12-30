@@ -55,7 +55,7 @@ partial class Desk {
         Btn(p,"保护已有备份",187,346,155,()=>Send("protect"));
         Btn(p,"撤回整理",550,346,133,()=>Send("undo"));
         Btn(p,"打开本地更新目录",356,346,180,()=>{string dir=Path.Combine(home,"Updates");Directory.CreateDirectory(dir);Open(dir);});
-        TextAt(p,"在 Updates 中放置 TaoDrive-版本号.apk 或以数字版本号命名的 Windows 更新文件夹。下次打开管理中心自动检查。仅使用自己信任的安装包。",24,401,687,62,9,Grey,false);
+        TextAt(p,"手机更新请使用主界面「客户端更新管理」。Windows 更新文件夹放在 Updates 下，使用数字版本号命名。下次打开管理中心自动检查。仅使用自己信任的安装包。",24,401,687,62,9,Grey,false);
     }
     void DevicesTab(TabPage p){
         TextAt(p,"最近访问时间在 90 秒内的设备标记为活跃。扫码加入同一空间会共享全部权限。",22,12,685,44,10,Ink,false);

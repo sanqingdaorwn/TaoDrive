@@ -30,7 +30,7 @@ final class Spaces {
                     }
                 }
             }
-            JSONObject version=new JSONObject(l.get("/updates"));
+            JSONObject version=MobileUpdate.query(l);
             db(l.ctx).edit().putInt("new."+l.pin,version.optInt("Version")).apply();
         }catch(Exception ignored){}
     }
@@ -72,35 +72,5 @@ final class Spaces {
             db(a).edit().putString(k,s).apply();a.refreshCloud(true);
         }).setNegativeButton("取消",null).show();
     }
-    static void update(Main a){
-        a.perform("检查 NAS 更新目录…",()->{
-            int code=new JSONObject(a.link.get("/updates")).getInt("Version");
-            if(code<=12)return "NAS 未提供更新版本";
-            a.ui.post(()->new AlertDialog.Builder(a).setTitle("有新版客户端 · "+code)
-             .setMessage("从当前 NAS 下载更新包并交给系统确认安装。").setNegativeButton("取消",null).setPositiveButton("下载",(d,i)->install(a,code)).show());
-            return "";
-        },false);
-    }
-    static void install(Main a,int code){
-        if(Build.VERSION.SDK_INT<29){a.toast("请从 NAS 的 Updates 文件夹手动安装");return;}
-        a.perform("下载更新中…",()->{
-            byte[] bytes=a.link.request("/updates?get="+code,null,0,0);
-            File tmp=File.createTempFile("td-",".apk",a.getCacheDir());
-            try{
-                try(FileOutputStream out=new FileOutputStream(tmp)){out.write(bytes);}
-                android.content.pm.PackageManager pm=a.getPackageManager();
-                int flags=android.content.pm.PackageManager.GET_SIGNATURES;
-                android.content.pm.PackageInfo next=pm.getPackageArchiveInfo(tmp.getPath(),flags);
-                if(next==null||!a.getPackageName().equals(next.packageName)||next.getLongVersionCode()!=code||
-                   !Arrays.equals(next.signatures,pm.getPackageInfo(a.getPackageName(),flags).signatures))throw new IOException("安装包签名或版本不正确");
-                ContentValues v=new ContentValues();String mime="application/vnd.android.package-archive";
-                v.put("_display_name","TaoDrive-"+code+".apk");v.put("mime_type",mime);
-                ContentResolver cr=a.getContentResolver();Uri u=cr.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,v);
-                try(OutputStream out=cr.openOutputStream(u)){out.write(bytes);}
-                a.ui.post(()->{try{a.startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(u,mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));}
-                catch(Exception ex){a.toast("请打开下载目录确认安装");}});
-                return "已保存到下载目录";
-            }finally{tmp.delete();}
-        },false);
-    }
+    static void update(Main a){MobileUpdate.check(a);}
 }
