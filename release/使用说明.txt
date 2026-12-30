@@ -1,4 +1,4 @@
-﻿桃夭云盘 0.9.10 · Windows 与 Android 纯直连
+﻿桃夭云盘 0.9.11 · Windows 与 Android 纯直连
 
 启动 NAS 时双击 00-一键启动服务端.cmd。TaoDesk.exe 是管理中心，TaoDrive.exe 是由管理中心启动的后台服务，两者放在一起。TaoClient.exe 是普通电脑客户端。
 已有资料时请从原安装目录打开管理中心。原来的配对仍然保留，新设备才需要点击「主用户配对」扫码。手机和 NAS 通过局域网或 IPv6 直连，默认端口为 TCP 24483。

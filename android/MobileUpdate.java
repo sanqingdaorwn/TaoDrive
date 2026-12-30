@@ -15,7 +15,7 @@ import org.json.JSONObject;
 
 /** One authenticated, resumable APK at a time per installed application. */
 final class MobileUpdate {
-    static final int RELEASE=19;
+    static final int RELEASE=20;
     static final Object lock=new Object();
     final Main a;
     final Link link;

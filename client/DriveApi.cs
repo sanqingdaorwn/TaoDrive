@@ -28,6 +28,11 @@ namespace TaoClient {
         public string Name {get;set;}
         public long Size {get;set;}
         public long When {get;set;}
+        public long Captured {get;set;}
+        public long Taken {get;set;}
+        public long Modified {get;set;}
+        public string Origin {get;set;}
+        public long DisplayTime {get{return Taken>0&&Origin=="exif"?Taken:Captured>0?Captured:Taken>0?Taken:Modified>0?Modified:When;}}
         public long DeletedAt {get;set;}
         public long ExpiresAt {get;set;}
         public string[] Folders {get;set;}
@@ -48,6 +53,8 @@ namespace TaoClient {
     }
     public sealed class Snapshot {
         public string[] Pages {get;set;}
+        public string[] TrashPages {get;set;}
+        public int Format {get;set;}
         public Entry[] Trash {get;set;}
         public Entry[] Items {get;set;}
     }
@@ -56,6 +63,7 @@ namespace TaoClient {
         public bool done {get;set;}
         public long streamMax {get;set;}
         public int Changed {get;set;}
+        public int stored {get;set;}
         public string verified {get;set;}
         public string key {get;set;}
     }
@@ -94,7 +102,9 @@ namespace TaoClient {
              code==404?"文件已移动或不存在，请刷新。":code==409?"文件状态有变化，请检查回收站，刷新后重试。":
              code==422?"文件内容校验失败。":code==503?"存储暂不可用。":"服务返回 HTTP "+code){Code=code;}
     }
-    sealed class DriveApi {
+    sealed partial class DriveApi {
+        string catalogTag;
+        Snapshot lastCatalog;
         static readonly Regex HashID=new Regex(@"\A[0-9a-f]{64}\z");
         static readonly Regex Endpoint=new Regex(@"\A(?:\[(?<ip>[0-9a-fA-F:]+)\]|(?<ip>[0-9.]+)):(?<port>[0-9]{1,5})\z");
         internal readonly Connection Account;
@@ -146,7 +156,8 @@ namespace TaoClient {
             if(cert==null||Digest(cert.GetRawCertData())!=Account.pin)return false;
             using(var x=new X509Certificate2(cert))return DateTime.Now>=x.NotBefore&&DateTime.Now<=x.NotAfter;
         }
-        HttpWebResponse Open(string method,string path,byte[] body,CancellationToken token){
+        HttpWebResponse Open(string method,string path,byte[] body,CancellationToken token,
+                long start=0,string tag=null,int length=0,Action<Stream> write=null){
             var endpoints=Account.hosts.OrderByDescending(h=>h==Account.last).Distinct();
             bool mismatch=false;
             foreach(string h in endpoints){
@@ -156,6 +167,9 @@ namespace TaoClient {
                 req.Timeout=method=="GET"&&!path.StartsWith("/verify")?18000:180000;
                 req.ReadWriteTimeout=120000;
                 req.ConnectionGroupName=Account.Identity;
+                if(tag!=null)req.Headers[HttpRequestHeader.IfNoneMatch]=tag;
+                if(start>0)req.AddRange(start);
+                if(write!=null)req.AllowWriteStreamBuffering=false;
                 req.ServerCertificateValidationCallback=(sender,cert,chain,errors)=>{
                     bool ok=Trusted(cert);if(!ok)mismatch=true;return ok;
                 };
@@ -164,17 +178,24 @@ namespace TaoClient {
                 req.Headers[HttpRequestHeader.Authorization]="Bearer "+(pairing?Account.pair:Account.key);
                 using(token.Register(req.Abort)){
                     try{
-                        if(body!=null){
+                        if(write!=null){
+                            req.ContentType="application/octet-stream";
+                            req.ContentLength=length;
+                            using(var output=req.GetRequestStream())write(output);
+                        }else if(body!=null){
                             req.ContentType=method=="PUT"?"application/octet-stream":"application/json";
                             req.ContentLength=body.Length;
                             if(body.Length>0)using(var s=req.GetRequestStream())s.Write(body,0,body.Length);
                         }
                         var reply=(HttpWebResponse)req.GetResponse();
-                        if(reply.StatusCode!=HttpStatusCode.OK){reply.Close();throw new IOException("服务返回意外状态。");}
+                        if(tag!=null&&reply.StatusCode==HttpStatusCode.NotModified){Account.last=h;return reply;}
+                        if(reply.StatusCode!=(start>0?HttpStatusCode.PartialContent:HttpStatusCode.OK)){reply.Close();throw new IOException("服务返回意外状态。");}
                         Account.last=h;return reply;
                     }catch(WebException e){
                         token.ThrowIfCancellationRequested();
-                        using(var response=e.Response as HttpWebResponse){
+                        var unchanged=e.Response as HttpWebResponse;
+                        if(tag!=null&&unchanged!=null&&unchanged.StatusCode==HttpStatusCode.NotModified){Account.last=h;return unchanged;}
+                        using(var response=unchanged){
                             if(response!=null)throw new ApiFailure((int)response.StatusCode);
                         }
                         // A server may have committed a write before the connection broke.
@@ -185,7 +206,9 @@ namespace TaoClient {
             throw new IOException(mismatch?"服务器证书与配对信息不符或已过期，已停止连接。":"连接中断，请确认服务已启动、地址可达。再次上传同一文件可续传。");
         }
         byte[] Send(string method,string path,byte[] body,CancellationToken token){
-            using(var response=Open(method,path,body,token))
+            using(var response=Open(method,path,body,token))return ReadReply(response,token);
+        }
+        static byte[] ReadReply(HttpWebResponse response,CancellationToken token){
             using(token.Register(response.Close))
             using(var input=response.GetResponseStream())
             using(var output=new MemoryStream()){
@@ -198,32 +221,51 @@ namespace TaoClient {
                 return output.ToArray();
             }
         }
+        Entry[] ReadPages(string[] keys,Dictionary<string,Entry[]> next,CancellationToken token){
+            if(keys==null)throw new InvalidDataException("目录缺少分页信息。");
+            var all=new List<Entry>();
+            foreach(string key in keys){
+                token.ThrowIfCancellationRequested();
+                if(!HashID.IsMatch(key??"")||next.ContainsKey(key))throw new InvalidDataException("目录分页无效。");
+                Entry[] page;
+                if(!cached.TryGetValue(key,out page)){
+                    byte[] bytes=Send("GET","/manifest?part="+key,null,token);
+                    if(Digest(bytes)!=key)throw new IOException("目录页校验失败。");
+                    page=Decode<Entry[]>(bytes);
+                }
+                next.Add(key,page);all.AddRange(page);
+            }
+            return all.ToArray();
+        }
         internal Snapshot Browse(CancellationToken token){
             for(int pass=0;;pass++){
                 try{
-                    var result=Decode<Snapshot>(Send("GET","/manifest",null,token));
-                    var next=new Dictionary<string,Entry[]>();
-                    var all=new List<Entry>();
-                    foreach(string key in result.Pages){
-                        token.ThrowIfCancellationRequested();
-                        if(!HashID.IsMatch(key))throw new InvalidDataException();
-                        Entry[] page;
-                        if(!cached.TryGetValue(key,out page)){
-                            byte[] bytes=Send("GET","/manifest?part="+key,null,token);
-                            if(Digest(bytes)!=key)throw new IOException("目录页校验失败。");
-                            page=Decode<Entry[]>(bytes);
-                        }
-                        next[key]=page;
-                        all.AddRange(page);
+                    Snapshot result;
+                    string tag;
+                    using(var reply=Open("GET","/manifest?format=2",null,token,tag:pass==0?catalogTag:null)){
+                        if(reply.StatusCode==HttpStatusCode.NotModified&&lastCatalog!=null)return lastCatalog;
+                        byte[] body=ReadReply(reply,token);
+                        tag=reply.Headers["ETag"];
+                        if(tag!="\""+Digest(body)+"\"")tag=null;
+                        result=Decode<Snapshot>(body);
                     }
-                    result.Trash=(result.Trash??new Entry[0]).OrderByDescending(x=>x.DeletedAt).ToArray();
-                    foreach(var f in all.Concat(result.Trash))if(!HashID.IsMatch(f.ID??"")||f.Size<=0||f.Name==null)throw new InvalidDataException("目录条目无效。");
-                    result.Items=all.OrderByDescending(x=>x.When).ToArray();cached=next;
+                    var next=new Dictionary<string,Entry[]>();
+                    result.Items=ReadPages(result.Pages,next,token);
+                    result.Trash=result.Format==2?ReadPages(result.TrashPages,next,token):result.Trash??new Entry[0];
+                    foreach(var f in result.Items.Concat(result.Trash))
+                        if(f==null||!HashID.IsMatch(f.ID??"")||f.Size<=0||f.Size>(1L<<40)||f.Name==null)
+                            throw new InvalidDataException("目录条目无效。");
+                    token.ThrowIfCancellationRequested();
+                    cached=next;lastCatalog=result;catalogTag=tag;
                     return result;
                 }catch(ApiFailure e){if(e.Code!=409||pass>0)throw;}
             }
         }
         internal byte[] Preview(Entry e,CancellationToken token){
+            if(e.Kind=="photo"&&e.DeletedAt==0){
+                try{return Send("GET","/preview?id="+e.ID,null,token);}
+                catch(ApiFailure ex){if(ex.Code!=404&&ex.Code!=415)throw;}
+            }
             return Send("GET","/thumb?id="+e.ID+(e.DeletedAt>0?"&bin=1":"")+(e.Kind=="video"?"&poster=1":""),null,token);
         }
         internal void Rename(Entry f,string name,CancellationToken token){
@@ -242,7 +284,7 @@ namespace TaoClient {
             using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,262144,FileOptions.SequentialScan)){
                 long size=file.Length;
                 if(size<=0||size>(1L<<40))throw new IOException("服务端仅接受非空且不超过 1 TiB 的文件。");
-                byte[] buf=new byte[4*1024*1024];
+                byte[] buf=new byte[512*1024];
                 string id;
                 using(var sha=SHA256.Create()){
                     int n;
@@ -253,25 +295,48 @@ namespace TaoClient {
                     sha.TransformFinalBlock(new byte[0],0,0);id=Hex(sha.Hash);
                 }
                 string query="/upload?id="+id+"&size="+size+"&name="+Uri.EscapeDataString(name);
-                var ack=Decode<Ack>(Send("GET",query,null,token));
-                while(!ack.done){
+                Ack ack=null;
+                int retries=0;
+                while(ack==null||!ack.done){
                     token.ThrowIfCancellationRequested();
-                    long offset=ack.offset;
-                    if(offset<0||offset>=size||ack.streamMax<=0)throw new IOException("服务器续传位置无效。");
-                    int length=(int)Math.Min(Math.Min(buf.Length,ack.streamMax),size-offset);
-                    file.Position=offset;
-                    byte[] data=length==buf.Length?buf:new byte[length];
-                    int n=0;
-                    while(n<length){int count=file.Read(data,n,length-n);if(count==0)throw new EndOfStreamException();n+=count;}
-                    ack=Decode<Ack>(Send("PUT",query+"&offset="+offset,data,token));
-                    if(ack.offset!=offset+n&&!ack.done)throw new IOException("续传位置不一致，请重试。");
-                    progress("上传",ack.offset,size);
+                    try{
+                        if(ack==null){
+                            ack=Decode<Ack>(Send("GET",query,null,token));
+                            if(ack.done)break;
+                        }
+                        long offset=ack.offset;
+                        if(offset<0||offset>=size||ack.streamMax<=0)throw new InvalidDataException("服务器续传位置无效。");
+                        int length=(int)Math.Min(Math.Min(32L<<20,ack.streamMax),size-offset);
+                        file.Position=offset;
+                        using(var response=Open("PUT",query+"&offset="+offset,null,token,length:length,write:output=>{
+                            int remaining=length;
+                            while(remaining>0){
+                                token.ThrowIfCancellationRequested();
+                                int count=file.Read(buf,0,Math.Min(remaining,buf.Length));
+                                if(count==0)throw new EndOfStreamException();
+                                output.Write(buf,0,count);
+                                remaining-=count;
+                                progress("上传",file.Position,size);
+                            }
+                        }))ack=Decode<Ack>(ReadReply(response,token));
+                        if(ack.offset!=offset+length&&!ack.done)throw new InvalidDataException("续传位置不一致，请刷新。");
+                        retries=0;
+                    }catch(IOException ex){
+                        token.ThrowIfCancellationRequested();
+                        var failure=ex as ApiFailure;
+                        if(retries>=2||ex is EndOfStreamException||(failure!=null&&failure.Code!=409&&failure.Code!=500&&failure.Code!=502&&failure.Code!=504))throw;
+                        // The last PUT may have been committed. Always query before sending any more data.
+                        ack=null;
+                        progress("重连确认位置",file.Position,size);
+                        if(token.WaitHandle.WaitOne(++retries*900))token.ThrowIfCancellationRequested();
+                    }
                 }
                 progress("核对原件",size,size);
                 if(ack.offset!=size||Decode<Ack>(Send("GET","/verify?id="+id,null,token)).verified!=id)
                     throw new IOException("NAS 校验失败，手机和电脑原件均保留。");
                 var info=new {ID=id,Folder=folder,Media=Entry.TypeFor(name),Modified=(long)(File.GetLastWriteTimeUtc(path)-new DateTime(1970,1,1)).TotalMilliseconds};
-                Send("POST","/sources",Encode(new[]{info}),token);
+                if(Decode<Ack>(Send("POST","/sources",Encode(new[]{info}),token)).stored!=1)
+                    throw new IOException("原件已核对，归档目录未确认。可重试此项。");
             }
         }
         internal static string SafeName(string name){
@@ -279,37 +344,6 @@ namespace TaoClient {
             if(s.Length==0)s="未命名";
             if(Regex.IsMatch(s,@"^(CON|AUX|PRN|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³])\s*(\.|$)",RegexOptions.IgnoreCase)||s.Equals("desktop.ini",StringComparison.OrdinalIgnoreCase)||s.Equals("autorun.inf",StringComparison.OrdinalIgnoreCase))s="_"+s;
             return s;
-        }
-        internal string Download(Entry item,string directory,Action<string,long,long> progress,CancellationToken token){
-            string tmp=Path.Combine(directory,".Tao-"+Guid.NewGuid().ToString("N")+".part");
-            bool created=false;
-            try{
-                using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
-                    created=true;
-                    using(var response=Open("GET","/file?id="+item.ID,null,token))
-                    using(token.Register(response.Close))
-                    using(var stream=response.GetResponseStream())
-                    using(var sha=SHA256.Create()){
-                        byte[] b=new byte[262144];int n;
-                        while((n=stream.Read(b,0,b.Length))>0){
-                            token.ThrowIfCancellationRequested();
-                            if(output.Position+n>item.Size)throw new IOException("文件长度不符。");
-                            sha.TransformBlock(b,0,n,null,0);output.Write(b,0,n);progress("下载",output.Position,item.Size);
-                        }
-                        sha.TransformFinalBlock(new byte[0],0,0);
-                        if(output.Position!=item.Size||Hex(sha.Hash)!=item.ID)throw new IOException("下载校验失败，已丢弃不完整文件。");
-                        output.Flush(true);
-                    }
-                }
-                token.ThrowIfCancellationRequested();
-                string name=SafeName(item.Name);
-                for(int i=0;i<10000;i++){
-                    string dest=Path.Combine(directory,i==0?name:Path.GetFileNameWithoutExtension(name)+" ("+i+")"+Path.GetExtension(name));
-                    if(File.Exists(dest)||Directory.Exists(dest))continue;
-                    File.Move(tmp,dest);created=false;return dest;
-                }
-                throw new IOException("同名文件过多。");
-            }finally{if(created)File.Delete(tmp);}
         }
     }
 }

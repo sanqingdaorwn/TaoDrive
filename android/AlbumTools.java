@@ -14,7 +14,7 @@ final class AlbumTools {
     String query="";
     boolean stars;
     int period=2;
-    List<Main.Cloud> download;
+    Pending download;
     AlbumTools(Main a){this.a=a;}
     SharedPreferences favorites(){return a.getSharedPreferences("stars-"+a.link.pin,0);}
     boolean matches(Main.Cloud f,Set<String> saved){
@@ -95,47 +95,80 @@ final class AlbumTools {
             for(int i=0;i<starts.length;i++)starts[i]=points.get(i);
         }
     }
+    static final class Pending {
+        final List<Main.Cloud> files;
+        final String pin,album;
+        final boolean preserve;
+        Pending(List<Main.Cloud> selected,String account,String group,boolean folders){
+            files=new ArrayList<>(selected);pin=account;album=group;preserve=folders;
+        }
+    }
+    volatile Pending retry;
+    void retryButton(LinearLayout box){
+        Pending item=retry;
+        if(item==null||a.link==null||!item.pin.equals(a.link.pin)||a.busy||Transfers.running)return;
+        a.action(box,"仅重试未完成的 "+item.files.size()+" 个下载",v->choose(item.files,item.album,item.preserve));
+    }
     void choose(List<Main.Cloud> files){
+        choose(files,a.album,a.prefs.getBoolean("downloadFolders",true));
+    }
+    private void choose(List<Main.Cloud> files,String album,boolean previous){
         if(files.isEmpty()){a.toast("请先多选文件");return;}
-        if(a.busy){a.toast("请等待当前任务完成");return;}
+        if(a.busy||a.link==null){a.toast("请等待当前任务完成并连接 NAS");return;}
+        final String account=a.link.pin;
         long bytes=0;for(Main.Cloud f:files)bytes+=f.size;
-        new AlertDialog.Builder(a).setTitle("批量下载到手机？").setMessage(files.size()+" 个文件 · "+DriveUi.size(bytes)+
-            "\n在所选位置创建独立文件夹，逐个下载并校验。使用流量时请注意费用。")
+        LinearLayout pane=a.col(null);a.pad(pane,21,8);
+        a.txt(pane,files.size()+" 个文件 · "+DriveUi.size(bytes)+"\n在所选位置新建文件夹，逐个下载并校验。使用流量时请注意费用。",15,DriveUi.INK);
+        CheckBox keep=new CheckBox(a);keep.setText("保留 NAS 来源目录");keep.setChecked(previous);
+        pane.addView(keep);
+        a.txt(pane,"属于多个目录的文件只下载一次。优先使用当前选中的目录，否则使用第一个来源目录。同名文件自动编号。",13,DriveUi.MUTED);
+        new AlertDialog.Builder(a).setTitle("批量下载到手机").setView(pane)
             .setNegativeButton("取消",null).setPositiveButton("选择位置",(d,i)->{
-                download=files;
-                a.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(3),62);
+                if(a.link==null||!account.equals(a.link.pin)||a.busy){a.toast("当前空间或任务已变化，请重新选择");return;}
+                download=new Pending(files,account,album,keep.isChecked());
+                a.prefs.edit().putBoolean("downloadFolders",keep.isChecked()).apply();
+                try{a.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(3),62);}
+                catch(ActivityNotFoundException e){download=null;a.toast("本机无法打开系统文件夹选择器");}
             }).show();
     }
     void receive(Uri tree){
-        List<Main.Cloud> files=download;download=null;
-        if(files==null||tree==null){a.toast("请重新选择需要下载的文件");return;}
+        final Pending item=download;download=null;
+        final Link nas=a.link;
+        if(item==null||tree==null||nas==null||!item.pin.equals(nas.pin)||a.busy){a.toast("请重新选择需要下载的文件");return;}
         a.endPicking();a.page=2;
         a.perform("准备批量下载…",()->{
-            ContentResolver resolver=a.getContentResolver();
-            Uri root=DocumentsContract.buildDocumentUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree));
-            String name="桃夭下载-"+new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date());
-            Uri dir=DocumentsContract.createDocument(resolver,root,DocumentsContract.Document.MIME_TYPE_DIR,name);
-            if(dir==null)throw new java.io.IOException("目录不可写");
-            int ok=0,failed=0;
-            for(Main.Cloud f:files){
-                Library.check();
-                String file=f.name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_");
-                if(file.isEmpty()||file.equals(".")||file.equals(".."))file=f.id;
-                String stage=(ok+failed+1)+"/"+files.size()+" · ";
-                try{
-                    String mime=MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.substring(file.lastIndexOf('.')+1).toLowerCase(Locale.ROOT));
-                    Uri dst=DocumentsContract.createDocument(resolver,dir,mime==null?"application/octet-stream":mime,file);
-                    if(dst==null)throw new java.io.IOException();
-                    try{a.link.receive(f.id,f.size,dst,s->a.message(stage+s));}
+            final List<Main.Cloud> files=item.files;
+            ArrayList<Main.Cloud> failed=new ArrayList<>();
+            int next=0,ok=0,consecutive=0;
+            String reason="";
+            try{
+                if(!nas.current())throw new InterruptedException("空间已改变");
+                BatchFolders batch=new BatchFolders(a.getContentResolver(),tree);
+                for(;next<files.size();next++){
+                    Library.check();
+                    if(!nas.current())throw new InterruptedException("空间已改变");
+                    Main.Cloud f=files.get(next);
+                    String stage=(next+1)+"/"+files.size()+" · ";
+                    try{
+                        Uri dir=batch.directory(f,item.album,item.preserve);
+                        String mime=MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.name.substring(f.name.lastIndexOf('.')+1).toLowerCase(Locale.ROOT));
+                        Uri dst=batch.file(dir,mime,f.name);
+                        try{nas.receive(f.id,f.size,dst,s->a.message(stage+s));}
+                        catch(Exception e){batch.incomplete(dst,f.id);throw e;}
+                        ok++;consecutive=0;
+                    }catch(InterruptedException e){throw e;}
                     catch(Exception e){
-                        try{DocumentsContract.renameDocument(resolver,dst,file+".incomplete");}catch(Exception ignored){}
-                        throw e;
+                        failed.add(f);
+                        if(reason.isEmpty())reason=a.reason(e);
+                        if(++consecutive>=3){next++;break;}
                     }
-                    ok++;
-                }catch(InterruptedException e){throw e;}
-                catch(Exception e){failed++;if(failed>=3&&ok==0)break;}
+                }
+                return "下载并校验 "+ok+" 个 · 未完成 "+(files.size()-ok)+" 个\n"+batch.title+
+                    (reason.isEmpty()?"":"\n"+reason+(consecutive>=3?" · 连续失败已暂停":""));
+            }finally{
+                failed.addAll(files.subList(next,files.size()));
+                retry=failed.isEmpty()?null:new Pending(failed,item.pin,item.album,item.preserve);
             }
-            return "下载并校验 "+ok+" 个 · 未完成 "+(files.size()-ok)+" 个 · "+name;
         },true);
     }
 }

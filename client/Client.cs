@@ -13,6 +13,25 @@ using System.Windows.Forms;
 namespace TaoClient {
     sealed class LibraryList : ListView {
         public LibraryList(){DoubleBuffered=true;}
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct ItemState {
+            public uint mask;
+            public int index,subItem;
+            public uint state,stateMask;
+            public IntPtr text;
+            public int textLength,image;
+            public IntPtr param;
+            public int indent,group;
+            public uint columns;
+            public IntPtr columnData,formats;
+            public int groupIndex;
+        }
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern IntPtr SendMessage(IntPtr window,int message,IntPtr index,ref ItemState state);
+        public void SelectEveryRow(){
+            var data=new ItemState{state=2,stateMask=2};
+            SendMessage(Handle,0x1000+43,new IntPtr(-1),ref data);
+        }
     }
     public sealed class ClientWindow : Form {
         static readonly Color Forest=Color.FromArgb(15,62,54),Mint=Color.FromArgb(14,117,95),
@@ -31,10 +50,13 @@ namespace TaoClient {
         DriveApi api;
         Snapshot snapshot;
         Entry[] rows=new Entry[0];
-        int tab;
+        int tab,sortColumn=3;
+        bool descending=true,selecting;
+        const string Version="0.9.11";
+        readonly System.Windows.Forms.Timer typing=new System.Windows.Forms.Timer{Interval=200};
         CancellationTokenSource work;
         public ClientWindow(){
-            Text="桃夭云盘  ·  电脑客户端";
+            Text="桃夭云盘  ·  电脑客户端  "+Version;
             Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             StartPosition=FormStartPosition.CenterScreen;
             Font=new Font("Microsoft YaHei UI",10);
@@ -66,14 +88,16 @@ namespace TaoClient {
                 var b=nav[i]=ButtonAt(rail,"    "+Sections[i],15,223+49*i+(i==5?17:0),183,42,()=>{tab=k;query.Clear();Filter();},false);
                 b.TextAlign=ContentAlignment.MiddleLeft;b.FlatAppearance.MouseOverBackColor=Color.FromArgb(42,104,88);
             }
-            var bottom=LabelAt(rail,"TaoDrive   /   0.9.1",25,622,176,27,10,Color.FromArgb(151,193,178),false);
+            var bottom=LabelAt(rail,"TaoDrive   /   "+Version,25,622,176,27,10,Color.FromArgb(151,193,178),false);
             bottom.Anchor=AnchorStyles.Left|AnchorStyles.Bottom;
             title=LabelAt(this,"全部文件",244,20,332,47,20,Ink,true);
             subtitle=LabelAt(this,"",247,70,767,26,10,Muted,false);
             var search=PanelAt(this,716,27,301,38,Color.White);search.Anchor=AnchorStyles.Top|AnchorStyles.Right;
             LabelAt(search,"搜索",12,1,43,35,10,Muted,false);
             query.SetBounds(60,8,228,26);query.BorderStyle=BorderStyle.None;search.Controls.Add(query);
-            query.TextChanged+=(s,e)=>Filter();
+            query.TextChanged+=(s,e)=>{typing.Stop();typing.Start();};
+            typing.Tick+=(s,e)=>{typing.Stop();if(work==null)Filter();};
+            FormClosed+=(s,e)=>typing.Dispose();
             send=ButtonAt(this,"＋ 上传文件",248,115,131,40,ChooseFiles,true);
             get=ButtonAt(this,"下载到…",390,115,105,40,Download,false);
             preview=ButtonAt(this,"预览",506,115,80,40,Preview,false);
@@ -83,20 +107,25 @@ namespace TaoClient {
             refresh.Anchor=AnchorStyles.Top|AnchorStyles.Right;
             grid.SetBounds(248,173,769,384);grid.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Bottom;
             grid.View=View.Details;grid.FullRowSelect=true;grid.MultiSelect=true;grid.HideSelection=false;grid.BorderStyle=BorderStyle.None;
-            grid.VirtualMode=true;grid.ForeColor=Ink;grid.HeaderStyle=ColumnHeaderStyle.Nonclickable;
-            grid.Columns.Add("文件名",327);grid.Columns.Add("类型",86);grid.Columns.Add("大小",110,HorizontalAlignment.Right);grid.Columns.Add("归档时间",192);
-            grid.Columns.Add("来源目录",170);grid.ShowItemToolTips=true;grid.SmallImageList=new ImageList{ImageSize=new Size(1,32)};
+            grid.VirtualMode=true;grid.ForeColor=Ink;grid.HeaderStyle=ColumnHeaderStyle.Clickable;
+            grid.ColumnClick+=(s,e)=>{
+                if(work!=null)return;
+                descending=sortColumn==e.Column?!descending:e.Column==2||e.Column==3;
+                sortColumn=e.Column;Filter(true,false);
+            };
+            grid.Columns.Add("文件名",327);grid.Columns.Add("类型",78);grid.Columns.Add("大小",96,HorizontalAlignment.Right);grid.Columns.Add("媒体时间",170);
+            grid.Columns.Add("来源目录",149);grid.ShowItemToolTips=true;grid.SmallImageList=new ImageList{ImageSize=new Size(1,32)};
             grid.RetrieveVirtualItem+=(s,e)=>{
                 if(e.ItemIndex>=rows.Length){e.Item=new ListViewItem("");return;}
                 Entry f=rows[e.ItemIndex];
-                e.Item=new ListViewItem(new[]{f.Name,Sections[Array.IndexOf(Types,f.Kind)],Bytes(f.Size),Date(tab==5?f.ExpiresAt:f.When),String.Join(" · ",f.Folders??new string[0])}){ToolTipText=f.Name+"\r\n"+String.Join("\r\n",f.Folders??new string[0]),
+                e.Item=new ListViewItem(new[]{f.Name,Sections[Array.IndexOf(Types,f.Kind)],Bytes(f.Size),Date(tab==5?f.ExpiresAt:f.DisplayTime),String.Join(" · ",f.Folders??new string[0])}){ToolTipText=f.Name+"\r\n归档于 "+Date(f.When)+"\r\n"+String.Join("\r\n",f.Folders??new string[0]),
                     BackColor=e.ItemIndex%2==0?Color.White:Color.FromArgb(249,251,250)};
             };
-            grid.Resize+=(s,e)=>grid.Columns[0].Width=Math.Max(230,grid.ClientSize.Width-605);
-            grid.SelectedIndexChanged+=(s,e)=>Actions();
-            grid.VirtualItemsSelectionRangeChanged+=(s,e)=>Actions();
+            grid.Resize+=(s,e)=>grid.Columns[0].Width=Math.Max(230,grid.ClientSize.Width-515);
+            grid.SelectedIndexChanged+=(s,e)=>{if(!selecting)Actions();};
+            grid.VirtualItemsSelectionRangeChanged+=(s,e)=>{if(!selecting)Actions();};
             grid.DoubleClick+=(s,e)=>{if(preview.Enabled)Preview();};
-            grid.KeyDown+=(s,e)=>{if(e.Control&&e.KeyCode==Keys.A&&rows.Length>0){foreach(int i in Enumerable.Range(0,rows.Length))grid.SelectedIndices.Add(i);e.Handled=true;}};
+            grid.KeyDown+=(s,e)=>{if(e.Control&&e.KeyCode==Keys.A&&rows.Length>0){grid.SelectEveryRow();Actions();e.SuppressKeyPress=true;}};
             Controls.Add(grid);
             hint=LabelAt(this,"",248,213,769,310,12,Muted,false);hint.TextAlign=ContentAlignment.MiddleCenter;
             hint.Anchor=grid.Anchor;hint.BackColor=Color.White;hint.BringToFront();
@@ -161,18 +190,45 @@ namespace TaoClient {
             preview.Enabled=connected&&one&&(rows[grid.SelectedIndices[0]].Kind=="photo"||rows[grid.SelectedIndices[0]].Kind=="video");
             selection.Text=n>0?"已选 "+n+" 项":tab==5?"回收站保留 30 天，过期后无法从这里还原。":"拖入文件或文件夹即可上传。按住 Ctrl 或 Shift 可多选。";
         }
-        void Filter(){
+        Entry[] Ordered(IEnumerable<Entry> items){
+            Func<Entry,string> label=x=>sortColumn==1?x.Kind:sortColumn==4?String.Join("/",x.Folders??new string[0]):x.Name;
+            Func<Entry,long> number=x=>sortColumn==2?x.Size:tab==5?x.ExpiresAt:x.DisplayTime;
+            IOrderedEnumerable<Entry> sorted;
+            if(sortColumn==2||sortColumn==3)sorted=descending?items.OrderByDescending(number):items.OrderBy(number);
+            else sorted=descending?items.OrderByDescending(label,StringComparer.CurrentCultureIgnoreCase):items.OrderBy(label,StringComparer.CurrentCultureIgnoreCase);
+            return sorted.ThenBy(x=>x.ID,StringComparer.Ordinal).ToArray();
+        }
+        void Filter(bool preserve=false,bool restoreTop=true){
+            typing.Stop();
+            var selected=preserve?new HashSet<string>(Selected().Select(v=>v.ID)):null;
+            int top=restoreTop&&preserve&&rows.Length>0&&grid.IsHandleCreated&&grid.TopItem!=null?grid.TopItem.Index:-1;
+            string anchor=top>=0&&top<rows.Length?rows[top].ID:null;
             string q=query.Text.Trim();
             for(int i=0;i<nav.Length;i++){
                 nav[i].BackColor=tab==i?Color.FromArgb(39,101,85):Forest;
                 nav[i].ForeColor=tab==i?Color.White:Color.FromArgb(194,222,212);
             }
             title.Text=Sections[tab];
+            selecting=true;grid.BeginUpdate();
+            try{
             grid.SelectedIndices.Clear();grid.VirtualListSize=0;
             var all=snapshot==null?new Entry[0]:(tab==5?snapshot.Trash:snapshot.Items);
-            rows=all.Where(x=>(tab==0||tab==5||Types[tab]==x.Kind)&&(q==""||x.Name.IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0||
-                (x.Folders!=null&&x.Folders.Any(f=>f!=null&&f.IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0)))).ToArray();
-            grid.Columns[3].Text=tab==5?"到期时间":"归档时间";grid.VirtualListSize=rows.Length;grid.Invalidate();
+            rows=Ordered(all.Where(x=>(tab==0||tab==5||Types[tab]==x.Kind)&&(q==""||x.Name.IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0||
+                (x.Folders!=null&&x.Folders.Any(f=>f!=null&&f.IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0)))));
+            var titles=new[]{"文件名","类型","大小",tab==5?"到期时间":"媒体时间","来源目录"};
+            for(int i=0;i<titles.Length;i++)grid.Columns[i].Text=titles[i]+(sortColumn==i?(descending?" ↓":" ↑"):"");
+            grid.VirtualListSize=rows.Length;
+            if(selected!=null&&selected.Count>0){
+                if(rows.Length==selected.Count&&rows.All(x=>selected.Contains(x.ID)))grid.SelectEveryRow();
+                else for(int i=0;i<rows.Length;i++)if(selected.Contains(rows[i].ID))grid.SelectedIndices.Add(i);
+            }
+            }finally{grid.EndUpdate();selecting=false;}
+            if(rows.Length>0&&anchor!=null){
+                int target=Array.FindIndex(rows,x=>x.ID==anchor);
+                if(target<0)target=Math.Min(top,rows.Length-1);
+                grid.TopItem=grid.Items[target];
+            }
+            grid.Invalidate();
             subtitle.Text=api==null?"在左侧连接你的个人文件库":api.Account.ToString()+"  /  "+rows.Length.ToString("N0")+" 项    ·    "+Bytes(rows.Sum(x=>x.Size));
             hint.Visible=rows.Length==0;
             hint.Text=api==null?"点击「连接用户」，粘贴管理中心生成的配对串。":snapshot==null?"等待载入文件列表":q!=""?"没有匹配的名称或目录":tab==5?"回收站为空":"这里还没有文件\r\n\r\n可以拖入文件或文件夹，或点击上方「上传文件」。";
@@ -239,6 +295,7 @@ namespace TaoClient {
         }
         async void Run(string label,Func<CancellationToken,string> job,bool reload){
             if(work!=null||api==null)return;
+            if(typing.Enabled)Filter();
             work=new CancellationTokenSource();
             var ct=work.Token;
             meter.Value=0;Actions();Notice(label);
@@ -247,7 +304,7 @@ namespace TaoClient {
                 if(reload){
                     Notice("正在更新文件列表…");
                     snapshot=await Task.Run(()=>api.Browse(ct));
-                    Filter();
+                    Filter(true);
                 }
                 Notice(msg,pending!=null&&pending.Error!=null&&msg.Contains("失败"));
             }catch(Exception e){
@@ -260,15 +317,24 @@ namespace TaoClient {
         Action<string,long,long> Progress(string name,int index,int count){
             var active=work;
             var watch=System.Diagnostics.Stopwatch.StartNew();
+            long before=0;
+            string lastStage="";
+            double speed=0;
             return (stage,n,total)=>{
-                if(watch.ElapsedMilliseconds<150&&n!=total)return;
-                watch.Restart();
+                if(lastStage!=stage||n<before){lastStage=stage;before=n;speed=0;watch.Restart();}
+                if(watch.ElapsedMilliseconds<180&&n!=total)return;
+                if(watch.ElapsedMilliseconds>=180){
+                    double measured=(n-before)*1000.0/watch.ElapsedMilliseconds;
+                    speed=speed==0?measured:speed*.65+measured*.35;
+                }
+                before=n;watch.Restart();
+                string rate=speed>0&&(stage=="上传"||stage=="下载")?"    "+Bytes((long)speed)+"/s":"";
                 BeginInvoke((Action)(()=>{
                     if(active!=work)return;
                     double part=(double)n/Math.Max(1,total);
-                    double segment=stage=="计算摘要"?part*0.33:stage=="上传"?0.33+part*0.65:part;
+                    double segment=stage=="计算摘要"?part*0.33:stage=="上传"?0.33+part*0.65:stage=="下载"?part*.9:stage=="核对下载"?.90+part*.10:part;
                     meter.Value=Math.Max(0,Math.Min(1000,(int)(1000*(index+segment)/count)));
-                    Notice(stage+"  "+(index+1)+" / "+count+"    "+part.ToString("P0")+"    "+name);
+                    Notice(stage+"  "+(index+1)+" / "+count+"    "+part.ToString("P0")+rate+"    "+name);
                 }));
             };
         }
@@ -297,7 +363,7 @@ namespace TaoClient {
         }
         void Download(){
             var files=Selected();
-            using(var d=new FolderBrowserDialog{Description="选择保存目录。同名文件将自动另存。"}){
+            using(var d=new FolderBrowserDialog{Description="选择保存目录。再次下载到同一目录可续传，同名文件自动另存。"}){
                 if(d.ShowDialog(this)!=DialogResult.OK)return;
                 var batch=new Batch{Owner=api,Destination=d.SelectedPath};
                 foreach(var file in files)batch.Items.Enqueue(new Transfer{Remote=file,PathName=file.Name});
@@ -321,7 +387,8 @@ namespace TaoClient {
                         try{
                             if(upload){
                                 var attributes=File.GetAttributes(item.PathName);
-                                if((attributes&FileAttributes.ReparsePoint)!=0){skipped++;batch.Items.Dequeue();continue;}
+                                if((attributes&FileAttributes.ReparsePoint)!=0||
+                                    System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(item.PathName),@"(?i)^\.Tao-[0-9a-f]{32}\.part$")){skipped++;batch.Items.Dequeue();continue;}
                                 if((attributes&FileAttributes.Directory)!=0){
                                     string folder=item.Folder+"/"+new DirectoryInfo(item.PathName).Name.TrimEnd('\\',':');
                                     foreach(string child in Directory.GetFileSystemEntries(item.PathName))
@@ -346,7 +413,7 @@ namespace TaoClient {
                     foreach(var failed in failures)batch.Items.Enqueue(failed);
                     if(batch.Items.Count==0)pending=null;
                 }
-                string summary=(upload?"上传":"下载")+"成功 "+done+" 个文件"+(skipped>0?"，已跳过 "+skipped+" 个链接或重解析点":"");
+                string summary=(upload?"上传":"下载")+"成功 "+done+" 个文件"+(skipped>0?"，已跳过 "+skipped+" 个链接或暂存项":"");
                 if(failures.Count>0)return summary+"，失败 "+failures.Count+" 项  ·  "+batch.Error;
                 return upload?summary:summary+"  ·  "+(done==1?saved:batch.Destination);
             },upload);
@@ -372,18 +439,17 @@ namespace TaoClient {
             Run("正在处理…",ct=>{api.Change(files,restore,ct);return (restore?"已还原 ":"已移入回收站 ")+files.Length+" 项";},true);
         }
         void Preview(){
+            if(work!=null||api==null)return;
             var row=Selected().Single();
-            Run("读取预览…",ct=>{
-                byte[] data=api.Preview(row,ct);
-                Invoke((Action)(()=>{
-                    using(var ms=new MemoryStream(data))
-                    using(var picture=Image.FromStream(ms,false,true))
-                    using(var f=new Form{ClientSize=new Size(640,500),Text=row.Name+"  ·  缩略预览",StartPosition=FormStartPosition.CenterParent,BackColor=Forest}){
-                        f.Controls.Add(new PictureBox{Image=picture,Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom});f.ShowDialog(this);
-                    }
-                }));
-                return "预览完成";
-            },false);
+            var media=rows.Where(x=>x.Kind=="photo"||x.Kind=="video").ToArray();
+            using(var viewer=new PhotoViewer(api,media,Array.IndexOf(media,row))){
+                viewer.ShowDialog(this);
+                var current=viewer.Current;
+                int index=Array.IndexOf(rows,current);
+                if(index>=0&&current!=row){
+                    grid.SelectedIndices.Clear();grid.SelectedIndices.Add(index);grid.EnsureVisible(index);
+                }
+            }
         }
         [STAThread] public static void Main(){
             ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;

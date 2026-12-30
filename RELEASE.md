@@ -1,15 +1,15 @@
-# 桃夭云盘 0.9.10 · 独立检查 NAS 原件
+# 桃夭云盘 0.9.11 · 按目录下载与 Windows 客户端续传
 
-手机首页支持仅查主库原件，独立显示原件和副本的核验结果与时间。备份盘告警时仍保留保护，原件通过不会开放手机清理。更换备份盘或备份版本变化后提示复查。
+0.9.11 批量下载可保留来源目录，传输页可单独重试未完成项。同名文件自动编号，多来源只下载一份。Windows 客户端增加断点续传、速度、按媒体时间与大小排序、高清缩放与前后切图。保留备份盘选择和故障保护。
 
 ## 下载
 
-- `TaoDrive-Windows-0.9.10.zip` 用于Windows NAS 服务端安装。
-- `TaoDrive-patch-0.9.10.zip` 用于更新已有服务端。
-- `TaoDrive-0.9.10.apk` 用于Android 原包名渠道安装。
-- `TaoDrive-0.9.10-preview.apk` 用于独立预览渠道安装。
-- `TaoClient-0.9.10.exe` 用于普通 Windows 电脑访问云盘。
-- `TaoDrive-source-0.9.10.zip` 用于查看或继续开发本版工程。
+- `TaoDrive-Windows-0.9.11.zip` 用于Windows NAS 服务端安装。
+- `TaoDrive-patch-0.9.11.zip` 用于更新已有服务端。
+- `TaoDrive-0.9.11.apk` 用于Android 原包名渠道安装。
+- `TaoDrive-0.9.11-preview.apk` 用于独立预览渠道安装。
+- `TaoClient-0.9.11.exe` 用于普通 Windows 电脑访问云盘。
+- `TaoDrive-source-0.9.11.zip` 用于查看或继续开发本版工程。
 
 ## 安装与升级
 

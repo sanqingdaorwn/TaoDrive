@@ -624,6 +624,7 @@ public class Main extends DriveUi {
         }
         Transfers.controls(this,c);
         TransferRun.issues(this,c);
+        tools.retryButton(c);
         if(!Transfers.running&&!busy&&time!=0){gap(c,6);txt(c,date(time),12,MUTED);}
         gap(body,12);
         LinearLayout info=card(body);
@@ -700,7 +701,7 @@ public class Main extends DriveUi {
             });line(m);
         }
         info(m,KEY,"系统权限设置","管理媒体授权和相机权限",v->systemSettings());
-        gap(body,15);txt(body,"桃夭云盘 0.9.10  ·  仅直连，无中继",13,MUTED);
+        gap(body,15);txt(body,"桃夭云盘 0.9.11  ·  仅直连，无中继",13,MUTED);
         gap(body,8);report=txt(body,status,13,GREEN);
     }
     void remote(){tools.query="";tools.stars=false;cloudTab=true;filter=-1;album=geoFilter="";go(1);}
