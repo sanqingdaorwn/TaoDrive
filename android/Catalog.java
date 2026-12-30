@@ -11,7 +11,7 @@ import java.util.*;
 final class Catalog {
     static final String PERMISSION="android.permission.ACCESS_MEDIA_LOCATION";
     static final String[] KINDS={"photo","video","audio","file"};
-    final boolean supported;
+    final boolean supported,posters;
     final int pending;
     final JSONArray items, trash;
     final boolean hasTrash;
@@ -29,6 +29,7 @@ final class Catalog {
         items=supported?((JSONObject)raw).getJSONArray("Items"):(JSONArray)raw;
         pending=supported?((JSONObject)raw).optInt("Pending"):0;
         JSONObject table=supported?(JSONObject)raw:new JSONObject();
+        posters=table.optBoolean("VideoPosters");
         hasTrash=table.optInt("RetentionDays")==30&&table.optJSONArray("Trash")!=null;
         trash=hasTrash?table.getJSONArray("Trash"):new JSONArray();
         for(int i=0;i<trash.length();i++)recycled.add(trash.getJSONObject(i).getString("ID"));
@@ -57,7 +58,7 @@ final class Catalog {
             }
         }catch(Exception ignored){return null;}
     }
-    void remember(Link link,Library.Doc d,String id)throws Exception {
+    synchronized void remember(Link link,Library.Doc d,String id)throws Exception {
         if(!supported || !queued.add(id+"\n"+d.folder))return;
         JSONObject old=archived.get(id);
         boolean position=link.prefs.getBoolean("photoGeo",false)&&d.type()==Groups.PHOTO

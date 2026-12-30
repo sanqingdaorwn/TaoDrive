@@ -36,6 +36,19 @@ final class VideoCovers {
         Long last=failed.get(key);
         if(last!=null&&SystemClock.elapsedRealtime()-last<90000)return null;
         Library.check();
+        if(link.posters){
+            try{
+                byte[] data=link.request("/thumb?id="+f.id+"&poster=1",null,0,0);
+                Library.check();
+                Bitmap frame=android.graphics.BitmapFactory.decodeByteArray(data,0,data.length);
+                if(frame!=null){
+                    Long duration=lengths.get(key);
+                    CloudThumbs.storeVideo(context,key,frame,duration==null?0:duration);
+                    return frame;
+                }
+            }catch(InterruptedException cancel){throw cancel;}catch(Exception ignored){}
+            Library.check();
+        }
         try(RemoteMedia source=new RemoteMedia(link,f.id,f.size,true)){
             MediaMetadataRetriever decoder=new MediaMetadataRetriever();
             try{

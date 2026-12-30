@@ -8,12 +8,17 @@ import (
 	"time"
 )
 
+type readCloser struct {
+	io.Reader
+	io.Closer
+}
+
 const streamMax = 128 << 20
 
 var streamBuffers = sync.Pool{New: func() any { b := make([]byte, 512<<10); return &b }}
 
 // Every acknowledged segment is durable. A short connection keeps its
-// contiguous prefix in .part. The file is never published until its read-back
+// contiguous prefix in .part. The file is never published until its
 // SHA-256 matches the expected content identifier.
 func appendSegment(w http.ResponseWriter, r *http.Request, part string, offset int64) (int64, error) {
 	f, e := os.OpenFile(part, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)

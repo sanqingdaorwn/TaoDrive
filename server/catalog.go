@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 type Catalog struct {
@@ -45,9 +46,36 @@ func (d *Drive) loadCatalog() error {
 		Found   map[string]Derived
 	}
 	b, e := os.ReadFile(file)
+	if os.IsNotExist(e) {
+		if prev, err := os.ReadFile(file + ".previous"); err == nil && json.Valid(prev) {
+			if err = durable(file, prev); err != nil {
+				return err
+			}
+			b, e = prev, nil
+			d.stats.alert.Store("主索引缺失，已从前一版恢复并重新读取媒体信息")
+		}
+	}
 	if e == nil {
 		if json.Unmarshal(b, &x) != nil || x.Sources == nil || x.Found == nil {
-			return fmt.Errorf("invalid catalog")
+			// Keep the damaged index and use the previous generation when available.
+			if err := durable(file+"."+time.Now().Format("20060102-150405.000000000")+".damaged", b); err != nil {
+				return err
+			}
+			prev, _ := os.ReadFile(file + ".previous")
+			x.Sources = nil
+			x.Found = nil
+			if json.Unmarshal(prev, &x) != nil || x.Sources == nil || x.Found == nil {
+				x.Sources = map[string]Source{}
+				x.Found = map[string]Derived{}
+			}
+			safe, err := json.Marshal(x)
+			if err != nil {
+				return err
+			}
+			if err = durable(file, safe); err != nil {
+				return err
+			}
+			d.stats.alert.Store("索引异常，已保留损坏文件并恢复可用记录，请核对目录")
 		}
 	} else if !os.IsNotExist(e) {
 		return e
@@ -82,7 +110,13 @@ func (d *Drive) saveCatalog(sources map[string]Source) error {
 	if e != nil {
 		return e
 	}
-	return os.Rename(tmp.Name(), filepath.Join(dir, "index-v1.json"))
+	file := filepath.Join(dir, "index-v1.json")
+	if b, err := os.ReadFile(file); err == nil && json.Valid(b) {
+		if e = durable(file+".previous", b); e != nil {
+			return e
+		}
+	}
+	return os.Rename(tmp.Name(), file)
 }
 func (d *Drive) recordSources(w http.ResponseWriter, r *http.Request) {
 	var in []Incoming
@@ -196,5 +230,6 @@ func (d *Drive) catalogList(w http.ResponseWriter, items []Item) {
 		Trash         []trashRow
 		Excluded      []string
 		RetentionDays int
-	}{rows, len(work), trash, excluded, 30})
+		VideoPosters  bool
+	}{rows, len(work), trash, excluded, 30, d.encoder() != ""})
 }

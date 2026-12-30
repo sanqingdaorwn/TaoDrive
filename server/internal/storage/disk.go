@@ -24,9 +24,9 @@ var repoID = regexp.MustCompile("^[a-f0-9]{16}$")
 var stampPattern = regexp.MustCompile("^[0-9]{8}-[0-9]{6}-[a-f0-9]{16}[.]zip$")
 
 type volume struct {
-	Letter, Label, Serial, Format string
-	Disk                          int
-	Free, Size                    int64
+	Letter, Label, Serial, Format, Health string
+	Disk                                  int
+	Free, Size                            int64
 }
 type config struct {
 	Letter, Serial, Vault string
@@ -42,6 +42,8 @@ func diskList() ([]volume, error) {
 	script := `
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+$health=@{}
+try{foreach($disk in Get-Disk){$health[[int]$disk.Number]=[string]$disk.HealthStatus}}catch{}
 $vs=@(foreach($d in Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=2 OR DriveType=3'){
  if(!$d.VolumeSerialNumber -or !$d.FileSystem){continue}
  $l=$d.DeviceID.Substring(0,1)
@@ -56,7 +58,7 @@ $vs=@(foreach($d in Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=2 OR Dr
    if($p.Count -eq 1 -and $null -ne $p[0].DiskNumber){$n=[int]$p[0].DiskNumber}
   }catch{}
  }
- [pscustomobject]@{Letter=[string]$l;Serial=[string]$d.VolumeSerialNumber;Disk=$n;Label=[string]$d.VolumeName;Format=[string]$d.FileSystem;Free=[long]$d.FreeSpace;Size=[long]$d.Size}
+ [pscustomobject]@{Health=[string]$health[$n];Letter=[string]$l;Serial=[string]$d.VolumeSerialNumber;Disk=$n;Label=[string]$d.VolumeName;Format=[string]$d.FileSystem;Free=[long]$d.FreeSpace;Size=[long]$d.Size}
 })
 ConvertTo-Json -InputObject $vs -Compress`
 	ps := join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")

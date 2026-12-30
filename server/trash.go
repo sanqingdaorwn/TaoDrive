@@ -96,6 +96,8 @@ func (d *Drive) moveOne(req change, restore bool) bool {
 		}
 		_ = os.Remove(b + ".stamp")
 		_ = os.Remove(b + ".skip")
+		d.stats.count.Add(1)
+		d.stats.size.Add(saved.Size)
 		return true
 	}
 	if trashed && marked && missing(a+".data") {
@@ -111,6 +113,8 @@ func (d *Drive) moveOne(req change, restore bool) bool {
 		}
 		return false
 	}
+	d.stats.count.Add(-1)
+	d.stats.size.Add(-active.Size)
 	return true
 }
 func (d *Drive) changeTrash(w http.ResponseWriter, r *http.Request) {
@@ -275,7 +279,7 @@ func (d *Drive) purgeExpired(ids []string) {
 	}
 	for _, id := range removed {
 		b := filepath.Join(d.root, "Trash", id)
-		for _, file := range []string{filepath.Join(d.root, "Thumbs", id+".jpg"), b + ".json", b + ".stamp"} {
+		for _, file := range []string{filepath.Join(d.root, "Thumbs", id+".jpg"), filepath.Join(d.root, "Thumbs", id+".ms"), b + ".json", b + ".stamp"} {
 			if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
 				break
 			}

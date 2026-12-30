@@ -5,6 +5,8 @@ import javax.net.ssl.*;
 import java.security.*;
 import java.security.cert.X509Certificate;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
 import android.content.*;
 import android.net.Uri;
 import android.provider.DocumentsContract;
@@ -18,6 +20,7 @@ class Link {
  final SSLSocketFactory factory;
  final String pin;
  volatile String host;
+ volatile boolean posters;
  Link(Context c,String config)throws Exception{
  ctx=c.getApplicationContext();prefs=ctx.getSharedPreferences("vault",0);
  cfg=new JSONObject(config==null?prefs.getString("config","{}"):config);
@@ -126,6 +129,9 @@ class Link {
                 return result;
             }
             if(path.startsWith("/thumb?")){
+                if(path.endsWith("&poster=1")){
+                    try{VideoCovers.remember(pin+"-"+Uri.parse(path).getQueryParameter("id"),Long.parseLong(u.getHeaderField("X-Tao-Duration")));}catch(Exception ignored){}
+                }
                 try(InputStream in=u.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
                     byte[] buf=new byte[16384];int n;
                     while((n=in.read(buf))!=-1){
@@ -180,7 +186,7 @@ class Link {
                 meter.update(n,offset+len-left,total,title);
             }
         }
-        if(offset+len==total)meter.output.show("NAS 正在回读校验 · "+title);
+        if(offset+len==total)meter.output.show("NAS 正在确认归档 · "+title);
         expect(u,200);
         byte[] reply=read(u.getInputStream());done=true;
         return new JSONObject(new String(reply,"UTF-8"));
@@ -253,36 +259,64 @@ class Link {
         if(missing!=-1)throw new IOException("请检查"+Groups.TYPES[missing]+"权限或调整备份范围");
         if(snap.docs.isEmpty())return "所选范围暂时没有可上传的文件";
         progress.show("核对 NAS 归档…");
-        Set<String> stored=new HashSet<>();
+        Set<String> stored=ConcurrentHashMap.newKeySet();
         Catalog library=new Catalog(get("/list?catalog=1"));
         JSONArray remote=library.items;
         for(int i=0;i<remote.length();i++)stored.add(remote.getJSONObject(i).getString("ID"));
-        int idx=0,added=0,existing=0,missed=0,skipped=0;
-        Meter meter=new Meter(progress);byte[] window=new byte[512<<10];
-        try(ArchiveIndex index=new ArchiveIndex(ctx,pin)) {
-            for(Doc f:snap.docs){
-                checkTask(mask,scheduled);
-                String title=(++idx)+"/"+snap.docs.size()+" · "+f.name;
-                String id=index.known(f);
-                if(id!=null&&library.skip(id,scheduled)){skipped++;continue;}
-                if(id!=null&&stored.contains(id)){library.remember(this,f,id);existing++;continue;}
-                progress.show("校验 "+title);
-                try {
-                    id=sha(f);
-                    checkTask(mask,scheduled);
-                    if(library.skip(id,scheduled)){index.remember(f,id);skipped++;continue;}
-                    if(stored.contains(id)){existing++;}
-                    else {
-                        if(sendFile(f,id,mask,scheduled,title,progress,meter,window))added++;
-                        else existing++;
-                        stored.add(id);
+        final int lanes=localFirst().isEmpty()?1:2;
+        final AtomicInteger cursor=new AtomicInteger(),added=new AtomicInteger(),existing=new AtomicInteger(),
+            missed=new AtomicInteger(),skipped=new AtomicInteger();
+        final AtomicLong sent=new AtomicLong();
+        final long started=System.nanoTime();
+        final Object[] guards=new Object[64];for(int i=0;i<guards.length;i++)guards[i]=new Object();
+        ExecutorService pool=Executors.newFixedThreadPool(lanes);
+        CompletionService<Void> results=new ExecutorCompletionService<>(pool);
+        try(ArchiveIndex index=new ArchiveIndex(ctx,pin)){
+            try{
+                for(int k=0;k<lanes;k++)results.submit(()->{
+                    Link channel=new Link(ctx,null);channel.host=host;
+                    if(!pin.equals(channel.pin))throw new InterruptedException();
+                    byte[] window=new byte[512<<10];
+                    Meter meter=new Meter(progress);
+                    for(;;){
+                        checkTask(mask,scheduled);
+                        int i=cursor.getAndIncrement();if(i>=snap.docs.size())break;
+                        Doc f=snap.docs.get(i);
+                        String title=(i+1)+"/"+snap.docs.size()+" · "+f.name;
+                        String id=index.known(f);
+                        if(id!=null&&library.skip(id,scheduled)){skipped.incrementAndGet();continue;}
+                        if(id!=null&&stored.contains(id)){library.remember(channel,f,id);existing.incrementAndGet();continue;}
+                        try{
+                            progress.show("校验 "+title);
+                            id=channel.sha(f);
+                            if(library.skip(id,scheduled)){index.remember(f,id);skipped.incrementAndGet();continue;}
+                            synchronized(guards[id.hashCode()&63]){
+                                checkTask(mask,scheduled);
+                                if(!stored.contains(id)&&channel.sendFile(f,id,mask,scheduled,title,progress,meter,window))
+                                    added.incrementAndGet();
+                                else existing.incrementAndGet();
+                                stored.add(id);
+                            }
+                            index.remember(f,id);library.remember(channel,f,id);
+                        }catch(FileNotFoundException|SecurityException gone){missed.incrementAndGet();}
                     }
-                    index.remember(f,id);library.remember(this,f,id);
-                } catch(FileNotFoundException|SecurityException fileGone){missed++;}
+                    sent.addAndGet(meter.all);
+                    return null;
+                });
+                for(int k=0;k<lanes;k++)results.take().get();
+            }catch(ExecutionException e){
+                Throwable t=e.getCause();if(t instanceof Exception)throw (Exception)t;
+                throw new IOException("上传任务中断",t);
+            }finally{
+                pool.shutdownNow();
+                boolean interrupted=false;
+                while(!pool.isTerminated())try{pool.awaitTermination(1,TimeUnit.SECONDS);}catch(InterruptedException e){interrupted=true;}
+                if(interrupted)Thread.currentThread().interrupt();
             }
         }
         library.flush(this);
-        return (library.supported?"":"升级 NAS 才能保存目录 · ")+"新增 "+added+" 个 · 已有 "+existing+" 个"+(skipped==0?"":" · 跳过已删除 "+skipped+" 个")+(missed==0?"":" · 无法读取 "+missed+" 个")+meter.average();
+        String rate=sent.get()>0?String.format(Locale.CHINA," · 整体均速 %.1f MB/s",sent.get()*1000d/(System.nanoTime()-started)):"";
+        return (library.supported?"":"升级 NAS 才能保存目录 · ")+"新增 "+added+" 个 · 已有 "+existing+" 个"+(skipped.get()==0?"":" · 跳过已删除 "+skipped+" 个")+(missed.get()==0?"":" · 无法读取 "+missed+" 个")+rate;
     }
  }
  boolean sendFile(Doc f,String id,int mask,boolean scheduled,String title,Progress progress,Meter meter,byte[] window)throws Exception {

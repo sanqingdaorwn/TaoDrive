@@ -2,12 +2,14 @@ package storage
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -278,9 +280,15 @@ func (m *Manager) status(force bool) map[string]any {
 		}
 	}
 	out["Choices"] = choices
+	if src.Health == "Warning" || src.Health == "Unhealthy" {
+		out["Warning"] = "Windows 报告主盘健康状态异常，请及时备份"
+	}
 	if c.Letter != "" {
 		if v, _, e := dest(c, all); e == nil && c.Vault == id {
 			out["Target"] = v
+			if v.Health == "Warning" || v.Health == "Unhealthy" {
+				out["Warning"] = "Windows 报告备份盘健康状态异常，请检查硬盘"
+			}
 		} else if e != nil {
 			out["Warning"] = e.Error()
 		}
@@ -418,4 +426,76 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(data)
+}
+
+func (m *Manager) Dashboard() map[string]any { return m.status(false) }
+func (m *Manager) Active() bool              { m.Lock(); defer m.Unlock(); return m.stats.Running }
+func (m *Manager) Manual() error {
+	m.ops.Lock()
+	defer m.ops.Unlock()
+	m.Lock()
+	c := m.settings
+	m.Unlock()
+	return m.act(command{Action: "backup", Letter: c.Letter, Serial: c.Serial, Request: time.Now().String()})
+}
+
+// Confirm the newest restore point is readable and include historical media in the scrub.
+func (m *Manager) CheckObjects(progress func(int), fail func(string)) error {
+	m.Lock()
+	c := m.settings
+	m.Unlock()
+	if c.Letter == "" {
+		return nil
+	}
+	vs, e := m.volumes(true)
+	if e != nil {
+		return e
+	}
+	versions, objects, e := repoPaths(c, vs)
+	if e != nil {
+		return e
+	}
+	files, e := names(versions, stampPattern)
+	if e != nil || len(files) == 0 {
+		return fmt.Errorf("未找到备份版本")
+	}
+	snap, e := unpack(join(versions, files[0]), c.Vault)
+	if e != nil {
+		return e
+	}
+	for id, x := range snap.items {
+		if f, err := regular(join(objects, id+".data")); err != nil || f.Size() != x.Size {
+			fail("备份缺失或大小异常 " + id)
+		}
+	}
+	list, e := os.ReadDir(objects)
+	if e != nil {
+		return e
+	}
+	i := 0
+	for _, item := range list {
+		id, ok := strings.CutSuffix(item.Name(), ".data")
+		if !ok || !fileID.MatchString(id) {
+			continue
+		}
+		i++
+		progress(i)
+		path := join(objects, item.Name())
+		if _, err := regular(path); err != nil {
+			fail("备份不可读 " + id)
+			continue
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			fail("备份不可读 " + id)
+			continue
+		}
+		h := sha256.New()
+		_, err = io.Copy(h, f)
+		f.Close()
+		if err != nil || fmt.Sprintf("%x", h.Sum(nil)) != id {
+			fail("备份校验失败 " + id)
+		}
+	}
+	return nil
 }

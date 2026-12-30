@@ -1,16 +1,16 @@
-# 桃夭云盘 0.7 · 视频浏览
+# 桃夭云盘 0.8 · 归档管理
 
-改善 NAS 视频预览、切换和返回相册的位置。此版更新手机端，Windows 服务沿用 0.6。
+Windows 提供管理中心，安卓端改善归档浏览和存储信息展示。随包提供视频处理组件。
 
 ## 下载
 
-- `TaoDrive-Windows-0.7.zip` 用于Windows NAS 服务端安装。
-- `TaoDrive-0.7.apk` 用于Android 手机历史版安装。
-- `TaoDrive-source-0.7.zip` 用于查看或继续开发本版工程。
+- `TaoDrive-Windows-0.8.zip` 用于Windows NAS 服务端安装。
+- `TaoDrive-0.8.apk` 用于Android 原包名渠道安装。
+- `TaoDrive-source-0.8.zip` 用于查看或继续开发本版工程。
 
 ## 安装与升级
 
-在 Windows 解压到独立目录后打开 TaoDrive.exe，按本版说明配对。
+解压 Windows 服务端，打开 TaoDesk.exe。TaoDrive.exe 为托管的后台服务。
 
 ## 文件与数据
 

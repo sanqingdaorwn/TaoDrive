@@ -41,7 +41,10 @@ type Drive struct {
 	root, code string
 	until      time.Time
 	mu         sync.Mutex
-	upload     sync.Mutex
+	upload     sync.RWMutex
+	lanes      [64]sync.Mutex
+	stats      monitor
+	warm       chan Item
 	bins       sync.RWMutex
 	catalog    Catalog
 }
@@ -196,6 +199,19 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			file = bin + ".data"
 		}
+		if q.Get("poster") == "1" {
+			if _, e := os.Stat(file); e != nil {
+				bad(w, 404)
+				return
+			}
+			if !d.poster(id, file, true) {
+				bad(w, 415)
+				return
+			}
+			if ms, e := os.ReadFile(filepath.Join(d.root, "Thumbs", id+".ms")); e == nil && len(ms) < 16 {
+				w.Header().Set("X-Tao-Duration", string(ms))
+			}
+		}
 		d.thumbnail(w, r, id, file)
 		return
 	}
@@ -228,8 +244,11 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		bad(w, 400)
 		return
 	}
-	d.upload.Lock()
-	defer d.upload.Unlock()
+	lane := &d.lanes[(int(id[0])*17+int(id[1]))%64]
+	lane.Lock()
+	defer lane.Unlock()
+	d.upload.RLock()
+	defer d.upload.RUnlock()
 	bin := filepath.Join(d.root, "Trash", id)
 	if !missing(bin+".stamp") || !missing(bin+".data") || !missing(bin+".json") ||
 		(q.Get("scheduled") == "1" && !missing(bin+".skip")) {
@@ -248,21 +267,38 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else if s, e := os.Stat(part); e == nil {
 		n = s.Size()
 	}
+	var streamed string
 	if !done && r.Method == "PUT" {
 		off, e := strconv.ParseInt(q.Get("offset"), 10, 64)
 		if e != nil || off != n || r.ContentLength <= 0 || r.ContentLength > streamMax || n+r.ContentLength > size {
 			bad(w, 409)
 			return
 		}
-		delta, e := appendSegment(w, r, part, n)
-		if e != nil || delta != r.ContentLength {
-			bad(w, 500)
-			return
+		if n == 0 && r.ContentLength == size {
+			h := sha256.New()
+			r.Body = readCloser{io.TeeReader(r.Body, h), r.Body}
+			defer r.Body.Close()
+			delta, err := appendSegment(w, r, part, n)
+			if err != nil || delta != size {
+				bad(w, 500)
+				return
+			}
+			n = delta
+			streamed = hex.EncodeToString(h.Sum(nil))
+		} else {
+			delta, e := appendSegment(w, r, part, n)
+			if e != nil || delta != r.ContentLength {
+				bad(w, 500)
+				return
+			}
+			n += delta
 		}
-		n += delta
 	}
 	if !done && n == size {
-		if digest(part) != id {
+		if streamed == "" {
+			streamed = digest(part)
+		}
+		if streamed != id {
 			os.Remove(part)
 			bad(w, 422)
 			return
@@ -277,9 +313,15 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if done {
 		if _, e := os.Stat(base + ".json"); os.IsNotExist(e) {
 			b, _ := json.Marshal(Item{id, name, size, time.Now().UnixMilli()})
-			if os.WriteFile(base+".tmp", b, 0600) != nil || os.Rename(base+".tmp", base+".json") != nil {
+			if durable(base+".json", b) != nil {
 				bad(w, 500)
 				return
+			}
+			d.stats.count.Add(1)
+			d.stats.size.Add(size)
+			select {
+			case d.warm <- Item{id, name, size, time.Now().UnixMilli()}:
+			default:
 			}
 		}
 	}
@@ -374,5 +416,11 @@ func main() {
 	log.Print("TaoDrive P2P / TCP 24483. Open TaoVault/Pair.html within 10 minutes. Keep running.")
 	log.Print(hosts)
 	srv := http.Server{Handler: d, ReadHeaderTimeout: 8 * time.Second, ReadTimeout: 2 * time.Minute, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
-	check(srv.Serve(tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{k}, MinVersion: tls.VersionTLS12})))
+	d.begin(&srv)
+	err := srv.Serve(tls.NewListener(measuredListener{ln, &d.stats}, &tls.Config{Certificates: []tls.Certificate{k}, MinVersion: tls.VersionTLS12}))
+	if err != http.ErrServerClosed {
+		check(err)
+	} else {
+		<-d.stats.stopped
+	}
 }

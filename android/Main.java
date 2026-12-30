@@ -18,6 +18,7 @@ import org.json.*;
 import static cn.taodrive.Groups.*;
 
 public class Main extends DriveUi {
+    final AlbumTools tools=new AlbumTools(this);
     final Handler ui=new Handler(Looper.getMainLooper());
     final ExecutorService scanner=Executors.newSingleThreadExecutor(), tasks=Executors.newSingleThreadExecutor(),
             network=Executors.newSingleThreadExecutor(), thumbs=Executors.newFixedThreadPool(2),
@@ -108,6 +109,8 @@ public class Main extends DriveUi {
                 (Build.VERSION.SDK_INT>=27?View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0));
         getWindow().setStatusBarColor(PAPER);getWindow().setNavigationBarColor(WHITE);
         prefs=getSharedPreferences("vault",0);
+        tools.period=prefs.getInt("period",2);
+        if(state!=null){tools.query=state.getString("query","");tools.stars=state.getBoolean("stars");}
         if(state!=null){pending=state.getString("pending");page=state.getInt("page");cloudTab=state.getBoolean("cloud");inTrash=cloudTab&&state.getBoolean("trash");filter=state.getInt("filter",-1);}
         if(state!=null){
             album=state.getString("album","");geoFilter=state.getString("place","");
@@ -118,6 +121,7 @@ public class Main extends DriveUi {
     }
     protected void onSaveInstanceState(Bundle out){
         captureAnchor();
+        out.putString("query",tools.query);out.putBoolean("stars",tools.stars);
         out.putString("album",album);out.putString("place",geoFilter);
         out.putString("anchor",anchorId);out.putInt("first",anchorIndex);out.putInt("top",anchorTop);
         out.putString("lastVideo",lastVideo);out.putString("reveal",reveal);
@@ -191,7 +195,7 @@ public class Main extends DriveUi {
                 for(int i=0;i<catalog.trash.length();i++)bin.add(new Cloud(catalog.trash.getJSONObject(i)));
                 ui.post(()->{
                     if(!live()||ticket!=requestGeneration)return;
-                    supportsCatalog=catalog.supported;pendingCatalog=catalog.pending;
+                    nas.posters=catalog.posters;supportsCatalog=catalog.supported;pendingCatalog=catalog.pending;
                     supportsTrash=catalog.hasTrash;trash=bin;
                     if(!supportsTrash)endPicking();
                     ui.removeCallbacks(checkCatalog);
@@ -559,10 +563,10 @@ public class Main extends DriveUi {
             });line(m);
         }
         info(m,KEY,"系统权限设置","管理媒体授权和相机权限",v->systemSettings());
-        gap(body,15);txt(body,"桃夭云盘 0.7  ·  仅直连，无中继",13,MUTED);
+        gap(body,15);txt(body,"桃夭云盘 0.8  ·  仅直连，无中继",13,MUTED);
         gap(body,8);report=txt(body,status,13,GREEN);
     }
-    void remote(){cloudTab=true;filter=-1;album=geoFilter="";go(1);}
+    void remote(){tools.query="";tools.stars=false;cloudTab=true;filter=-1;album=geoFilter="";go(1);}
     protected void onActivityResult(int n,int result,Intent data){
         super.onActivityResult(n,result,data);
         if(n==PLAY){
@@ -576,6 +580,7 @@ public class Main extends DriveUi {
             }
             return;
         }
+        if(n==62){if(result==RESULT_OK&&data!=null)tools.receive(data.getData());else tools.download=null;return;}
         if(n==4){if(result==RESULT_OK){toast("已移到系统回收站，NAS 归档保留");scanLocal();}return;}
         if(result!=RESULT_OK||data==null)return;
         if(n==1){
@@ -844,7 +849,9 @@ public class Main extends DriveUi {
             int order=prefs.getInt("cloudOrder",0);
             Map<String,Integer> dirs=new TreeMap<>();
             Map<String,Integer> places=new TreeMap<>();
+            Set<String> saved=tools.stars?tools.favorites().getAll().keySet():Collections.emptySet();
             for(Cloud f:(inTrash?trash:cloud))if(filter<0||f.kind==filter){
+                if(!inTrash&&!tools.matches(f,saved))continue;
                 for(String path:f.folders)dirs.put(path,dirs.getOrDefault(path,0)+1);
                 places.put(f.location(),places.getOrDefault(f.location(),0)+1);
                 if(!album.isEmpty()&&!f.folders.contains(album))continue;
@@ -856,6 +863,7 @@ public class Main extends DriveUi {
                 if(supportsTrash)txt(head,"仅保存在 NAS · 移入 30 天后自动永久删除",12,MUTED);
             }else{
             selected.sort((x,y)->Cloud.compare((Cloud)x,(Cloud)y,order));
+            if(!selecting)tools.toolbar(head);
             LinearLayout filters=row(head);
             TextView folder=action(filters,album.isEmpty()?"全部目录  ▾":album+"  ▾",v->pickGroup(dirs,false));
             weight(shortText(folder));folder.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
@@ -950,7 +958,19 @@ public class Main extends DriveUi {
             listView=rows;
         }
         listView.setClipToPadding(false);root.addView(listView,params(MATCH,0));weight(listView);
-        listView.setAdapter(new FilesAdapter(selected));
+        FilesAdapter adapter=new FilesAdapter(selected);
+        listView.setAdapter(adapter);
+        if(adapter.dates.labels.length>0){
+            listView.setFastScrollEnabled(selected.size()>24);
+            listView.setVerticalScrollbarPosition(View.SCROLLBAR_POSITION_RIGHT);
+            listView.setOnScrollListener(new AbsListView.OnScrollListener(){
+                public void onScrollStateChanged(AbsListView v,int state){}
+                public void onScroll(AbsListView v,int start,int shown,int total){
+                    if(v==listView&&!selecting&&start<adapter.dates.groups.length)
+                        pickCount.setText(adapter.dates.labels[adapter.dates.groups[start]]+" · "+count(total)+" 个");
+                }
+            });
+        }
         listView.setOnItemClickListener((p,v,pos,id)->{
             Object obj=selected.get(pos);
             if(obj instanceof Cloud){
@@ -976,21 +996,32 @@ public class Main extends DriveUi {
                 List<Cloud> files=pickedFiles(selected);
                 if(files.size()==1)options(files.get(0));
             });
+            if(!inTrash){
+                action(bar,"收藏",v->tools.mark(pickedFiles(selected)));
+                action(bar,"下载",v->tools.choose(pickedFiles(selected)));
+            }
             weight(txt(bar,"",12,MUTED));
             pickAction=action(bar,inTrash?"恢复到 NAS 归档":"移入回收站",v->confirmChanges(pickedFiles(selected),inTrash));
             pickAction.setTextColor(inTrash?GREEN:RED);
-            pickAction.setBackground(touch(inTrash?MINT:0xffffece9,12));pad(pickAction,16,5);
+            pickAction.setBackground(touch(inTrash?MINT:0xffffece9,12));pad(pickAction,8,5);
             updatePicked(selected);
         }
         report=txt(root,busy?status:"",13,GREEN);if(busy)pad(report,16,7);else report.setVisibility(View.GONE);
     }
-    final class FilesAdapter extends BaseAdapter {
+    final class FilesAdapter extends BaseAdapter implements SectionIndexer {
         final List<Object> items;
         final int version=galleryVersion;
         final Link source=link;
         final boolean grid=columns()>1;
         final boolean keepLabel=prefs.getInt("cloudOrder",0)==2||prefs.getInt("cloudOrder",0)>=5;
-        FilesAdapter(List<Object> files){items=files;}
+        final AlbumTools.Dates dates;
+        FilesAdapter(List<Object> files){
+            items=files;
+            dates=new AlbumTools.Dates(files,prefs.getInt("cloudOrder",0),tools.period,cloudTab&&!inTrash);
+        }
+        public Object[] getSections(){return dates.labels;}
+        public int getPositionForSection(int n){return n>=0&&n<dates.starts.length?dates.starts[n]:0;}
+        public int getSectionForPosition(int pos){return pos>=0&&pos<dates.groups.length?dates.groups[pos]:0;}
         public int getCount(){return items.size();}
         public Object getItem(int i){return items.get(i);}
         public long getItemId(int i){return i;}
@@ -1063,7 +1094,8 @@ public class Main extends DriveUi {
             h.slot.setContentDescription(name+(selecting?(checked?"，已选":"，未选"):""));
             h.tick.setVisibility(selecting?View.VISIBLE:View.GONE);
             if(selecting){h.tick.setText(checked?"✓":"○");h.tick.setBackground(bg(checked?GREEN:0x9b23312d,14));}
-            h.title.setText(name);
+            boolean starred=f!=null&&!inTrash&&tools.favorites().contains(f.id);
+            h.title.setText((starred?"★  ":"")+name);
             if(grid){
                 h.title.setVisibility(View.VISIBLE);
                 if(f!=null&&prefs.getInt("cloudOrder",0)==2)h.title.setText(f.location());
@@ -1140,8 +1172,12 @@ public class Main extends DriveUi {
             new String[]{"在线查看","另存到手机","文件信息"};
         final int moveIndex=actions.length;
         if(supportsTrash){actions=Arrays.copyOf(actions,moveIndex+1);actions[moveIndex]="从 NAS 移入回收站";}
+        final int starIndex=actions.length;
+        actions=Arrays.copyOf(actions,starIndex+1);
+        actions[starIndex]=tools.favorites().contains(f.id)?"取消收藏":"加入收藏";
         new AlertDialog.Builder(this).setTitle(f.name).setItems(actions,(d,i)->{
-            if(i==moveIndex){confirmChanges(Collections.singletonList(f),false);return;}
+            if(i==starIndex){tools.mark(Collections.singletonList(f));return;}
+            if(i==moveIndex&&i!=starIndex){confirmChanges(Collections.singletonList(f),false);return;}
             if(i==0)preview(f);
             if(i==1){
                 pending=f.id;
