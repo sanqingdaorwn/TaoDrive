@@ -1,0 +1,17 @@
+.gradle/
+build/
+release/*.exe
+release/*.apk
+release/tools/
+signing/
+*.p12
+*.pem
+*.jks
+*.keystore
+*.idsig
+TaoVault/
+TaoUsers/
+TaoBackup*.json
+Updates/
+.env
+*.log

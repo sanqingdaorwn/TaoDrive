@@ -1,0 +1,23 @@
+# 桃夭云盘 · TaoDrive
+
+通过局域网或可达的公网 IPv6，在 Windows NAS 与 Android 手机之间直接传输文件。无需中继服务。
+
+**当前源码版本 0.1**　[下载服务端和客户端](https://github.com/sanqingdaorwn/TaoDrive/releases/tag/v0.1)　[全部发行版](https://github.com/sanqingdaorwn/TaoDrive/releases)
+
+## 开始使用
+
+1. 在 Windows 解压到独立目录后打开 TaoDrive.exe，按本版说明配对。
+2. 安装与原应用签名和渠道相同的 APK。首次使用时在同一局域网配对，再选择要归档的文件。
+3. 保留手机原件和独立可用的备份。程序升级包不包含用户资料。
+
+## 版本记录
+
+| 版本 | 变更 |
+| --- | --- |
+| [0.1](https://github.com/sanqingdaorwn/TaoDrive/releases/tag/v0.1) | 单设备直连预览 |
+
+## 工程说明
+
+android/ 是手机端，server/ 是 Windows 后台服务。
+
+每版安装包与说明在 Releases。源码不含构建缓存、签名材料、配对资料和运行数据。视频工具随包含它的 Windows 发行包提供，许可文件随包保留。详见 [本版说明](RELEASE.md)。
