@@ -181,7 +181,7 @@ public class Main extends DriveUi {
         }
     }
     protected void onPause(){
-        captureAnchor();gestures.stop();visible=false;ui.removeCallbacks(safety.poll);ui.removeCallbacks(rescan);super.onPause();
+        captureAnchor();gestures.stop();visible=false;ui.removeCallbacks(safety.poll);ui.removeCallbacks(safety.originals.wake);ui.removeCallbacks(rescan);super.onPause();
     }
     protected void onStop(){
         if(viewer!=null&&Privacy.enabled(this))viewer.hide();
@@ -700,7 +700,7 @@ public class Main extends DriveUi {
             });line(m);
         }
         info(m,KEY,"系统权限设置","管理媒体授权和相机权限",v->systemSettings());
-        gap(body,15);txt(body,"桃夭云盘 0.9.9  ·  仅直连，无中继",13,MUTED);
+        gap(body,15);txt(body,"桃夭云盘 0.9.10  ·  仅直连，无中继",13,MUTED);
         gap(body,8);report=txt(body,status,13,GREEN);
     }
     void remote(){tools.query="";tools.stars=false;cloudTab=true;filter=-1;album=geoFilter="";go(1);}
@@ -1449,7 +1449,7 @@ public class Main extends DriveUi {
                 startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/octet-stream")
                     .putExtra(Intent.EXTRA_TITLE,f.name),3);
             }
-            if(i==2)new AlertDialog.Builder(this).setTitle(f.name).setMessage(f.description()+"\n上传 · "+date(f.uploaded)+"\n"+size(f.size)).setPositiveButton("关闭",null).show();
+            if(i==2)new AlertDialog.Builder(this).setTitle(f.name).setMessage(f.description()+"\n上传 · "+date(f.uploaded)+"\n"+size(f.size)+safety.fileDetail(f.id)).setPositiveButton("关闭",null).show();
             if(i==3)clean(f,matches.get(0));
         }).show();
     }

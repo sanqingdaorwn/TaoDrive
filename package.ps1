@@ -3,7 +3,7 @@ $ErrorActionPreference="Stop"
 Push-Location $PSScriptRoot
 try {
     $output=Split-Path $PSScriptRoot -Parent
-    $version="0.9.9"
+    $version="0.9.10"
     $metadata=[xml](Get-Content -LiteralPath android\AndroidManifest.xml -Raw -Encoding UTF8)
     $code=[int]$metadata.manifest.GetAttribute("versionCode","http://schemas.android.com/apk/res/android")
     if($code -lt 1 -or $metadata.manifest.GetAttribute("versionName","http://schemas.android.com/apk/res/android") -ne $version){throw "Android version differs"}

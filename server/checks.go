@@ -28,10 +28,14 @@ type checkInfo struct {
 }
 type checkFile struct {
 	checkInfo
+	Scope   string
 	Rows    []storage.ReviewRow
 	History []storage.ReviewRow `json:",omitempty"`
 }
 type replicaJob struct {
+	originalOnly       bool
+	peer               *replicaJob
+	admission          *sync.Mutex
 	mu                 sync.Mutex
 	disk               sync.Mutex
 	state              checkFile
@@ -47,9 +51,34 @@ var lastDemand atomic.Int64
 var reviewSlots = make(chan struct{}, 1)
 var closing atomic.Bool
 
-func (j *replicaJob) file() string { return filepath.Join(j.dir, "Catalog", "CopyCheck-v1.json") }
+func (j *replicaJob) file() string {
+	name := "CopyCheck-v1.json"
+	if j.originalOnly {
+		name = "OriginalCheck-v1.json"
+	}
+	return filepath.Join(j.dir, "Catalog", name)
+}
+func (j *replicaJob) blocked() bool {
+	if j.owner == nil {
+		return j.originalOnly
+	}
+	report := j.owner.Health()
+	if j.originalOnly {
+		return !report.OriginalAllowed || report.MainRisk || report.At == 0
+	}
+	return report.Hold || report.At == 0
+}
 func (d *Drive) initCheck(owner *storage.Manager) {
-	j := &d.check
+	if d.memberID == "" {
+		d.originals.originalOnly = true
+		d.originals.peer = &d.check
+		d.check.peer = &d.originals
+		d.initJob(owner, &d.originals)
+	}
+	d.initJob(owner, &d.check)
+}
+func (d *Drive) initJob(owner *storage.Manager, j *replicaJob) {
+	j.admission = &d.admissionReview
 	j.epoch = token()
 	j.dir = d.root
 	j.member = d.memberID
@@ -61,7 +90,7 @@ func (d *Drive) initCheck(owner *storage.Manager) {
 	}
 	raw, e := os.ReadFile(j.file())
 	if os.IsNotExist(e) {
-		if j.member == "" {
+		if j.member == "" && !j.originalOnly {
 			mergeReport(j.dir, &j.state)
 		}
 		return
@@ -71,7 +100,7 @@ func (d *Drive) initCheck(owner *storage.Manager) {
 		j.state.Note = "上次的进度无法读取，请重新检查"
 		return
 	}
-	if j.member == "" {
+	if j.member == "" && !j.originalOnly {
 		mergeReport(j.dir, &last)
 	}
 	if last.Status == "failed" && (strings.Contains(last.Note, "硬盘告警") || strings.Contains(last.Note, "检测到硬盘故障")) {
@@ -82,7 +111,7 @@ func (d *Drive) initCheck(owner *storage.Manager) {
 		j.state.Status = "paused"
 		j.state.Current = ""
 		j.state.Repairing = ""
-		if !d.disabled {
+		if !d.disabled && !j.originalOnly {
 			go func() {
 				for !closing.Load() {
 					time.Sleep(10 * time.Second)
@@ -117,10 +146,27 @@ func (j *replicaJob) save() error {
 	return durable(j.file(), data)
 }
 func (j *replicaJob) command(op, run string) error {
-	if j.owner != nil && op != "pause" && op != "cancel" {
-		h := j.owner.Health()
-		if h.Hold || h.At == 0 {
-			return errors.New(h.Warning)
+	if j.admission != nil {
+		j.admission.Lock()
+		defer j.admission.Unlock()
+	}
+	if op != "pause" && op != "cancel" {
+		if j.blocked() {
+			if j.originalOnly {
+				return errors.New("主盘或扩展盘的健康信息未通过，已暂停原件核验")
+			}
+			return errors.New(j.owner.Health().Warning)
+		}
+		if j.peer != nil {
+			j.peer.mu.Lock()
+			busy := j.peer.active || j.peer.auditing || j.peer.state.Status == "running"
+			j.peer.mu.Unlock()
+			if busy {
+				return errors.New("已有原件或副本核验正在运行，请先暂停或等待完成")
+			}
+		}
+		if j.originalOnly && j.owner.Active() {
+			return errors.New("备份或恢复任务运行中，请稍后再查")
 		}
 	}
 	j.mu.Lock()
@@ -166,7 +212,7 @@ func (j *replicaJob) command(op, run string) error {
 		return errors.New("不支持的副本检查指令")
 	}
 	prior := j.state
-	full := op == "full" || op == "resume" && prior.Full
+	full := j.originalOnly || op == "full" || op == "resume" && prior.Full
 	started := time.Now().UnixMilli()
 	if op == "resume" {
 		started = prior.Started
@@ -179,6 +225,9 @@ func (j *replicaJob) command(op, run string) error {
 		j.state.Note = "正在核对上次进度"
 	} else {
 		j.state = checkFile{History: carryHistory(prior), checkInfo: checkInfo{Run: token(), Status: "running", Started: started, Full: full, Note: "正在读取归档和备份索引"}}
+	}
+	if j.originalOnly {
+		j.state.Note = "只核对归档原件，保留副本检查结果"
 	}
 	j.active = true
 	j.mu.Unlock()
@@ -251,9 +300,12 @@ func (j *replicaJob) worker(prior checkFile, resume bool) {
 		j.mu.Unlock()
 	}()
 	fail := func(note string) {
-		held := j.owner != nil && j.owner.Health().Hold
+		held := j.blocked()
 		if held {
 			note = "磁盘保护，已保留进度。保护解除后自动续查"
+			if j.originalOnly {
+				note = "原件所在磁盘健康状态未通过。已保存进度，恢复后请手动继续"
+			}
 		}
 		j.mu.Lock()
 		defer j.mu.Unlock()
@@ -286,13 +338,23 @@ func (j *replicaJob) worker(prior checkFile, resume bool) {
 	if !j.proceed() {
 		return
 	}
-	if j.owner != nil && j.owner.Health().Hold {
+	if j.blocked() {
 		fail("磁盘保护，已保留进度")
 		return
 	}
-	src := j.owner.Review(j.member)
-	src.Repairing = func(id string) { j.mu.Lock(); j.state.Repairing = id; j.mu.Unlock() }
-	rebuilt := checkFile{History: j.historyForRestart(prior, resume, ids), checkInfo: checkInfo{Run: info.Run, Status: "running", Started: info.Started, Full: info.Full, Total: len(ids), Note: src.Note}}
+	// In originals mode there is deliberately no storage manager, backup
+	// directory, snapshot or repair hook passed into Review.Check.
+	scope := ""
+	if !j.originalOnly {
+		scope = j.owner.ReviewScope(j.member)
+	}
+	unchanged := func() bool { return j.originalOnly || scope == j.owner.ReviewScope(j.member) }
+	src := &storage.Review{Note: "只核对归档原件，不读取或修复备份，不能据此清理手机"}
+	if !j.originalOnly {
+		src = j.owner.Review(j.member)
+		src.Repairing = func(id string) { j.mu.Lock(); j.state.Repairing = id; j.mu.Unlock() }
+	}
+	rebuilt := checkFile{Scope: scope, History: j.historyForRestart(prior, resume, ids), checkInfo: checkInfo{Run: info.Run, Status: "running", Started: info.Started, Full: info.Full, Total: len(ids), Note: src.Note}}
 	if resume {
 		rebuilt.Run = token()
 		// Validate metadata before publishing a new cursor. A pause or power
@@ -302,8 +364,12 @@ func (j *replicaJob) worker(prior checkFile, resume bool) {
 			if !j.proceed() {
 				return
 			}
-			if j.owner != nil && j.owner.Health().Hold {
+			if j.blocked() {
 				fail("磁盘保护，已保留进度")
+				return
+			}
+			if !unchanged() {
+				fail("备份位置或版本发生变化，请重新核对")
 				return
 			}
 			if old, ok := previous[id]; ok {
@@ -330,10 +396,14 @@ func (j *replicaJob) worker(prior checkFile, resume bool) {
 	last := time.Now()
 	buf := make([]byte, 512<<10)
 	permit := func() bool {
+		if !unchanged() {
+			fail("备份位置或版本发生变化，请重新核对")
+			return false
+		}
 		if !j.proceed() {
 			return false
 		}
-		if j.owner != nil && j.owner.Health().Hold {
+		if j.blocked() {
 			fail("检测到硬盘故障，检查已停止")
 			return false
 		}
@@ -359,7 +429,12 @@ func (j *replicaJob) worker(prior checkFile, resume bool) {
 		if heavyRequests.Load() > 0 {
 			time.Sleep(8 * time.Millisecond)
 		}
-		if j.owner != nil && j.owner.Health().Hold {
+		if !unchanged() {
+			<-reviewSlots
+			fail("备份位置或版本发生变化，请重新核对")
+			return
+		}
+		if j.blocked() {
 			<-reviewSlots
 			fail("硬盘告警，任务已停止")
 			return
@@ -369,6 +444,18 @@ func (j *replicaJob) worker(prior checkFile, resume bool) {
 		j.mu.Unlock()
 		row, reused := src.Check(j.dir, id, previous[id], buf, permit)
 		<-reviewSlots
+		if !unchanged() {
+			fail("备份位置或版本发生变化，请重新核对")
+			return
+		}
+		if j.blocked() {
+			fail("磁盘保护，已保留进度")
+			return
+		}
+		if j.originalOnly && row.State != "single" && row.State != "absent" && row.State != "original_error" {
+			fail("原件检查返回异常，未更新副本结论")
+			return
+		}
 		j.mu.Lock()
 		if j.state.Status != "running" || j.stopping || closing.Load() {
 			j.mu.Unlock()
@@ -377,7 +464,7 @@ func (j *replicaJob) worker(prior checkFile, resume bool) {
 		j.state.Current = ""
 		j.state.appendRow(row, reused)
 		j.mu.Unlock()
-		if j.owner != nil && j.owner.Health().Hold {
+		if j.blocked() {
 			fail("检测到硬盘故障，检查已停止")
 			return
 		}
@@ -442,19 +529,27 @@ func (j *replicaJob) serve(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, visible{x.ID, x.State, x.At})
 	}
 	health := j.owner.Health()
+	changed := !j.originalOnly && s.Done > 0 && (s.Scope == "" || s.Scope != j.owner.ReviewScope(j.member))
+	if changed {
+		health.Allowed = false
+	}
 	if j.member != "" {
 		health.Main = ""
 		health.Target = ""
 		health.Allowed = false
+		health.OriginalAllowed = false
 	}
 	send(w, struct {
-		DiskHealth storage.DiskReport
+		OriginalCheck bool
+		OriginalOnly  bool
+		ScopeChanged  bool
+		DiskHealth    storage.DiskReport
 		checkInfo
 		Rows                         []visible
 		Offset, Next, Count, History int
 		Epoch                        string
 		Now                          int64
-	}{health, s.checkInfo, rows, offset, end, count, past, j.epoch, time.Now().UnixMilli()})
+	}{j.member == "", j.originalOnly, changed, health, s.checkInfo, rows, offset, end, count, past, j.epoch, time.Now().UnixMilli()})
 }
 
 func (a *accounts) checkpointJobs() {
@@ -462,14 +557,18 @@ func (a *accounts) checkpointJobs() {
 	a.RLock()
 	defer a.RUnlock()
 	for _, u := range a.entries {
-		j := &u.drive.check
-		j.mu.Lock()
-		j.stopping = true
-		save := j.active
-		j.mu.Unlock()
-		if save {
-			if err := j.save(); err != nil {
-				log.Print(fmt.Errorf("保存检查进度: %w", err))
+		for _, j := range []*replicaJob{&u.drive.check, &u.drive.originals} {
+			if j.dir == "" {
+				continue
+			}
+			j.mu.Lock()
+			j.stopping = true
+			save := j.active
+			j.mu.Unlock()
+			if save {
+				if err := j.save(); err != nil {
+					log.Print(fmt.Errorf("保存检查进度: %w", err))
+				}
 			}
 		}
 	}

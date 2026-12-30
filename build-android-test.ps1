@@ -24,7 +24,7 @@ try {
     foreach($kind in @("original","test")){
         $xml=Get-Content "$src\AndroidManifest.xml" -Raw -Encoding UTF8
         if($kind -eq "test"){
-            $xml=$xml.Replace('package="cn.taodrive"','package="cn.taodrive.preview091"').Replace('cn.taodrive.verifiedapk','cn.taodrive.preview091.verifiedapk').Replace('android:name=".','android:name="cn.taodrive.').Replace('android:label="桃夭云盘"','android:label="桃夭云盘·预览 099"')
+            $xml=$xml.Replace('package="cn.taodrive"','package="cn.taodrive.preview091"').Replace('cn.taodrive.verifiedapk','cn.taodrive.preview091.verifiedapk').Replace('android:name=".','android:name="cn.taodrive.').Replace('android:label="桃夭云盘"','android:label="桃夭云盘·预览 0910"')
         }
         [IO.File]::WriteAllText("$PSScriptRoot\$stage\AndroidManifest.xml",$xml,[Text.UTF8Encoding]::new($false))
         Invoke-AndroidTool "$BuildTools\aapt2.exe" link -o "$stage\base.apk" -I "$AndroidJar" --manifest "$stage\AndroidManifest.xml" "$stage\res.zip"
@@ -33,7 +33,7 @@ try {
     }
     if($TestKey){
         if(!$env:TAO_TEST_PASS){throw 'Set TAO_TEST_PASS for the local test key'}
-        Invoke-AndroidTool java -jar "$BuildTools\lib\apksigner.jar" sign --ks "$TestKey" --ks-pass env:TAO_TEST_PASS --out release/TaoDrive-0.9.9-preview.apk "$stage\test-aligned.apk"
-        Invoke-AndroidTool java -jar "$BuildTools\lib\apksigner.jar" verify --verbose release/TaoDrive-0.9.9-preview.apk
+        Invoke-AndroidTool java -jar "$BuildTools\lib\apksigner.jar" sign --ks "$TestKey" --ks-pass env:TAO_TEST_PASS --out release/TaoDrive-0.9.10-preview.apk "$stage\test-aligned.apk"
+        Invoke-AndroidTool java -jar "$BuildTools\lib\apksigner.jar" verify --verbose release/TaoDrive-0.9.10-preview.apk
     }
 } finally {Pop-Location}

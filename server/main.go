@@ -29,7 +29,7 @@ import (
 	"time"
 )
 
-const serviceBuild = 18
+const serviceBuild = 19
 
 type Item struct {
 	ID   string
@@ -38,15 +38,17 @@ type Item struct {
 	When int64
 }
 type Drive struct {
-	check    replicaJob
-	pages    pages
-	devices  map[string]device
-	port     string
-	users    *accounts // Only on the original library. Management uses local stdin.
-	memberID string
-	disabled bool // protected by mu
-	indexMu  sync.Mutex
-	encode   chan struct{}
+	check           replicaJob
+	originals       replicaJob
+	admissionReview sync.Mutex
+	pages           pages
+	devices         map[string]device
+	port            string
+	users           *accounts // Only on the original library. Management uses local stdin.
+	memberID        string
+	disabled        bool // protected by mu
+	indexMu         sync.Mutex
+	encode          chan struct{}
 
 	storage    *storage.Manager
 	root, code string
@@ -149,6 +151,14 @@ func digest(path string) string {
 func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !d.auth(w, r) {
+		return
+	}
+	if r.URL.Path == "/safety/originals" {
+		if d.memberID != "" {
+			bad(w, 403)
+			return
+		}
+		d.originals.serve(w, r)
 		return
 	}
 	if r.URL.Path == "/safety/job" {

@@ -114,6 +114,15 @@ partial class Desk {
             rows.Add("  备份盘    "+S(health,"Target"));
             rows.Add("  "+(S(health,"Warning")==""?"每日自动核验 · 备份后复核 · 仅健康盘可自动修复":S(health,"Warning")));
             rows.Add("");
+            var original=Map(latest,"OriginalCheck");
+            string origStatus=S(original,"Status");
+            if(origStatus!=""&&origStatus!="idle"){
+                string stage=origStatus=="running"?"进行中":origStatus=="done"?"完成":origStatus=="paused"?"已暂停":origStatus=="cancelled"?"已取消":"中断";
+                rows.Add("  主库单独核验原件    "+stage+"   "+N(original,"Done")+" / "+N(original,"Total")+
+                    "    通过 "+N(original,"Single")+"    异常 "+N(original,"OriginalErrors")+"    跳过 "+N(original,"Skipped"));
+                rows.Add("  原件核验与副本核验独立记录，单独原件通过不能释放手机空间。");
+                rows.Add("");
+            }
             foreach(object item in Rows(Map(latest,"Accounts"),"Users")){
                 var user=item as Dictionary<string,object>;
                 if(user==null)continue;

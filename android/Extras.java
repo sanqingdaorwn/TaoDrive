@@ -55,7 +55,7 @@ final class Extras {
         a.info(group,Groups.VIDEO,"继续观看","查看此空间尚未看完的视频",v->PlaybackHistory.show(a));a.line(group);
         a.info(group,DriveUi.LIB,"缩略图缓存","查看占用或清除本空间缓存",v->cacheSettings());
         a.line(group);
-        a.info(group,DriveUi.REFRESH,"检查更新",MobileUpdate.branch(a.link)+" "+MobileUpdate.installed(a.link)+(version>18?" · 有新版 "+version:" · 从 NAS 获取"),v->Spaces.update(a));
+        a.info(group,DriveUi.REFRESH,"检查更新",MobileUpdate.branch(a.link)+" "+MobileUpdate.installed(a.link)+(version>19?" · 有新版 "+version:" · 从 NAS 获取"),v->Spaces.update(a));
         a.gap(p,12);
     }
     boolean matches(Main.Cloud f){
@@ -74,11 +74,14 @@ final class Extras {
         case 11:return a.safety.abnormal(f.id)&&a.safety.past(f.id);
         case 12:return a.safety.unreviewed(f.id);
         case 13:return a.safety.reviewNeeded(f.id);
+        case 14:return a.safety.originals.passed(f.id);
+        case 15:return a.safety.originals.failed(f.id);
+        case 16:return !a.safety.originals.passed(f.id)&&!a.safety.originals.failed(f.id);
         case 9:return people().getStringSet(person,Collections.emptySet()).contains(f.id);
         }
         return true;
     }
-    final String[] filters={"全部","人像","相似照片","本机重复","截图","相机照片","地点","大文件","异常文件","人物相册","本轮异常","以往异常待复查","本轮未查","仅主盘或待复查"};
+    final String[] filters={"全部","人像","相似照片","本机重复","截图","相机照片","地点","大文件","异常文件","人物相册","本轮异常","以往异常待复查","本轮未查","仅主盘或待复查","原件核验通过","原件核验异常","原件尚未核验"};
     void smart(){
         new AlertDialog.Builder(a).setTitle("智能相册 · "+filters[filter]).setItems(new String[]{
             "全部 · 取消智能筛选","人像 · 本机检测","相似照片 · 仅供人工判断","本机重复 · 按已上传的文件记录","截图","相机照片","地点 · 按坐标分组","大文件 · 100 MiB 以上","异常文件","按年份查看","扫描人像和相似照片","人物相册 · 本机标记"},(d,i)->{

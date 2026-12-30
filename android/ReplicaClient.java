@@ -19,21 +19,28 @@ final class ReplicaClient {
         String warning="";
     }
     static Page fetch(Link nas,String op,String expected)throws Exception{
+        return fetch(nas,op,expected,false);
+    }
+    static Page fetch(Link nas,String op,String expected,boolean originals)throws Exception{
         Page result=new Page();
+        String table=originals?"original_results":"safety";
+        String cursor=originals?"original_cursor_v1":"replica_cursor_v3";
         try(Offline db=new Offline(nas)){
             SQLiteDatabase sql=db.getWritableDatabase();
-            sql.execSQL("CREATE TABLE IF NOT EXISTS replica_cursor_v3(one INTEGER PRIMARY KEY,run TEXT,pos INTEGER,epoch TEXT)");
+            sql.execSQL("CREATE TABLE IF NOT EXISTS "+cursor+"(one INTEGER PRIMARY KEY,run TEXT,pos INTEGER,epoch TEXT)");
+            if(originals)sql.execSQL("CREATE TABLE IF NOT EXISTS original_results(id TEXT PRIMARY KEY,state TEXT,stamp INTEGER)");
             String run="",epoch="";int pos=0;
-            try(Cursor c=sql.rawQuery("SELECT run,pos,epoch FROM replica_cursor_v3 WHERE one=1",null)){
+            try(Cursor c=sql.rawQuery("SELECT run,pos,epoch FROM "+cursor+" WHERE one=1",null)){
                 if(c.moveToFirst()){run=c.getString(0);pos=c.getInt(1);epoch=c.getString(2);}
             }
             if(!nas.current())throw new InterruptedException();
             if(!epoch.matches("[a-f0-9]{64}|")||!run.matches("[a-f0-9]{64}|")||pos<0){run=epoch="";pos=0;}
-            String path="/safety/job?view=timeline&epoch="+epoch+"&run="+run+"&offset="+pos;
+            String path=(originals?"/safety/originals":"/safety/job")+"?view=timeline&epoch="+epoch+"&run="+run+"&offset="+pos;
             byte[] body=op==null?null:new JSONObject().put("Op",op).put("Run",expected).toString().getBytes("UTF-8");
             JSONObject info=new JSONObject(new String(nas.request(path,body,0,0),"UTF-8"));
             if(info.has("Error")){result.warning=info.getString("Error");return result;}
             if(!nas.current())throw new InterruptedException();
+            if(info.optBoolean("OriginalOnly")!=originals)throw new IOException("任务类型不匹配");
             String nextRun=info.getString("Run"),nextEpoch=info.optString("Epoch");
             int start=info.getInt("Offset"),end=info.getInt("Next");
             long server=info.getLong("Now"),now=System.currentTimeMillis();
@@ -49,24 +56,30 @@ final class ReplicaClient {
             sql.beginTransaction();
             try{
                 // Keep the last known verdict until its replacement page arrives.
-                if(result.clear)sql.delete("safety",null,null);
+                if(result.clear)sql.delete(table,null,null);
                 for(int i=0;i<rows.length();i++){
                     JSONObject row=rows.getJSONObject(i);
                     String id=row.getString("ID"),value=row.getString("State");
                     long age=server-row.getLong("At");
                     if(!id.matches("[a-f0-9]{64}")||age<0)continue;
-                    sql.execSQL("INSERT OR REPLACE INTO safety VALUES(?,?,?)",new Object[]{id,value,now-age});
+                    if(originals&&!value.matches("(past_)?(single|original_error|absent)"))throw new IOException("原件状态无效");
+                    sql.execSQL("INSERT OR REPLACE INTO "+table+" VALUES(?,?,?)",new Object[]{id,value,now-age});
                     result.states.put(id,value);result.times.put(id,now-age);
                 }
-                sql.execSQL("INSERT OR REPLACE INTO replica_cursor_v3 VALUES(1,?,?,?)",new Object[]{nextRun,end,nextEpoch});
+                sql.execSQL("INSERT OR REPLACE INTO "+cursor+" VALUES(1,?,?,?)",new Object[]{nextRun,end,nextEpoch});
                 sql.setTransactionSuccessful();
             }finally{sql.endTransaction();}
         }
         return result;
     }
     static void readCache(Offline db,Map<String,String> map,Map<String,Long> stamps){
+        readCache(db,map,stamps,false);
+    }
+    static void readCache(Offline db,Map<String,String> map,Map<String,Long> stamps,boolean originals){
         long now=System.currentTimeMillis();
-        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT id,state,stamp FROM safety WHERE stamp>=? AND stamp<=?",
+        String table=originals?"original_results":"safety";
+        if(originals)db.getWritableDatabase().execSQL("CREATE TABLE IF NOT EXISTS original_results(id TEXT PRIMARY KEY,state TEXT,stamp INTEGER)");
+        try(Cursor c=db.getReadableDatabase().rawQuery("SELECT id,state,stamp FROM "+table+" WHERE stamp>=? AND stamp<=?",
                 new String[]{"0",Long.toString(now)})){
             while(c.moveToNext()){map.put(c.getString(0),c.getString(1));stamps.put(c.getString(0),c.getLong(2));}
         }

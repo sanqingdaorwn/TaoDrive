@@ -88,14 +88,20 @@ func (d *Drive) inspectFiles() {
 		return
 	}
 	j := &d.check
+	d.admissionReview.Lock()
+	d.originals.mu.Lock()
+	active := d.originals.active
+	d.originals.mu.Unlock()
 	j.mu.Lock()
-	if closing.Load() || j.active || j.auditing {
+	if closing.Load() || j.active || j.auditing || active {
 		j.mu.Unlock()
-		log.Print("副本检查正在运行")
+		d.admissionReview.Unlock()
+		log.Print("原件或副本检查正在运行")
 		return
 	}
 	j.auditing = true
 	j.mu.Unlock()
+	d.admissionReview.Unlock()
 	defer func() { j.mu.Lock(); j.auditing = false; j.mu.Unlock() }()
 	started := time.Now().UnixMilli()
 	live := map[string]storage.ReviewRow{}

@@ -21,6 +21,7 @@ type DiskSignal struct {
 	Known, Alarm                             bool
 }
 type DiskReport struct {
+	OriginalAllowed               bool
 	At                            int64
 	Main, Target, Warning         string
 	Risk, Allowed, TargetRisk     bool
@@ -78,6 +79,7 @@ func (m *Manager) Health() DiskReport {
 	}
 	if age := time.Since(time.UnixMilli(r.At)); age > 12*time.Minute || age < 0 {
 		r.Hold = true
+		r.OriginalAllowed = false
 		r.Allowed = false
 		if !r.Risk {
 			r.Warning = "磁盘健康数据已过期，暂停备份、核验、修复和清理"
@@ -170,6 +172,9 @@ func (m *Manager) refreshHealth() {
 		}
 	}
 	out.MainRisk = out.Risk
+	// A separate, explicitly requested read of the current library never
+	// consults backup objects. All primary and extension volumes must pass.
+	out.OriginalAllowed = mainOK && !out.MainRisk
 	// Remember confirmed faults even if the volume is temporarily absent.
 	// A missing volume must never clear an existing alarm or start a new job.
 	marker := join(vault, "Catalog", "BackupAlert-v1.txt")
@@ -278,4 +283,16 @@ func (m *Manager) backupPermit() error {
 		return fmt.Errorf("备份已暂停 · %s", h.Warning)
 	}
 	return nil
+}
+
+// Bind check results to the selected volume and the most recent completed
+// backup without exposing the volume ID or mounting the backup disk.
+func (m *Manager) ReviewScope(member string) string {
+	if m == nil {
+		return ""
+	}
+	m.Lock()
+	c := m.settings
+	m.Unlock()
+	return sum([]byte(fmt.Sprintf("%s/%s/%s/%s/%d", c.Vault, c.Letter, c.Serial, member, m.LastBackup(member))))
 }

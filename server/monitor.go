@@ -92,7 +92,7 @@ func (d *Drive) begin(server *http.Server) {
 			if i%12 == 0 {
 				disks = d.storage.Dashboard()
 			}
-			if e := enc.Encode(map[string]any{"PatchReady": true, "Build": serviceBuild, "Transfers": heavyRequests.Load(), "DiskHealth": d.storage.Health(), "Accounts": d.users.snapshot(), "Port": d.port, "Devices": d.members(), "Rx": m.rx.Load(), "Tx": m.tx.Load(), "Files": m.count.Load(), "Bytes": m.size.Load(), "Covers": m.created.Load(), "Weekly": m.weekly.Load(), "Checking": m.busy.Load(), "Audit": m.audit.Load(), "Alert": m.alert.Load(), "Storage": disks, "Busy": d.storage.Active(), "Encoder": d.encoder() != ""}); e != nil {
+			if e := enc.Encode(map[string]any{"OriginalCheck": d.originals.info(), "PatchReady": true, "Build": serviceBuild, "Transfers": heavyRequests.Load(), "DiskHealth": d.storage.Health(), "Accounts": d.users.snapshot(), "Port": d.port, "Devices": d.members(), "Rx": m.rx.Load(), "Tx": m.tx.Load(), "Files": m.count.Load(), "Bytes": m.size.Load(), "Covers": m.created.Load(), "Weekly": m.weekly.Load(), "Checking": m.busy.Load(), "Audit": m.audit.Load(), "Alert": m.alert.Load(), "Storage": disks, "Busy": d.storage.Active(), "Encoder": d.encoder() != ""}); e != nil {
 				return
 			}
 			time.Sleep(time.Second)
@@ -196,13 +196,14 @@ func (d *Drive) beginUpdate() bool {
 		return false
 	}
 	for _, u := range a.entries {
-		j := &u.drive.check
-		if !j.mu.TryLock() {
-			return false
-		}
-		defer j.mu.Unlock()
-		if j.active || j.auditing || j.state.Status == "running" {
-			return false
+		for _, j := range []*replicaJob{&u.drive.check, &u.drive.originals} {
+			if !j.mu.TryLock() {
+				return false
+			}
+			defer j.mu.Unlock()
+			if j.active || j.auditing || j.state.Status == "running" {
+				return false
+			}
 		}
 	}
 	if !d.storage.ReserveUpdate() {

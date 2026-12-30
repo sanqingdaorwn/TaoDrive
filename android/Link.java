@@ -118,7 +118,7 @@ class Link {
     URL target=new URL("https://"+h+path);
     HttpsURLConnection u=(HttpsURLConnection)(unmetered?allowedNetwork().openConnection(target,Proxy.NO_PROXY):target.openConnection(Proxy.NO_PROXY));
     u.setSSLSocketFactory(factory);u.setHostnameVerifier(verifier);
-    u.setInstanceFollowRedirects(false);u.setConnectTimeout(2500);u.setReadTimeout(path.startsWith("/thumb?")?15000:path.startsWith("/safety/job")?12000:path.startsWith("/safety")?600000:180000);
+    u.setInstanceFollowRedirects(false);u.setConnectTimeout(2500);u.setReadTimeout(path.startsWith("/thumb?")?15000:(path.startsWith("/safety/job")||path.startsWith("/safety/originals"))?12000:path.startsWith("/safety")?600000:180000);
     if(!member.isEmpty()&&path.startsWith("/pair"))u.setRequestProperty("X-Tao-Account",member);
     u.setRequestProperty("Authorization","Bearer "+cfg.getString(path.startsWith("/pair")?"pair":"key"));
     u.setRequestProperty("Accept-Encoding","identity");return u;
