@@ -1,31 +1,324 @@
 package cn.taodrive;
-import android.app.*;
-import android.view.*;
-import android.widget.*;
+
+import android.app.Activity;
+import android.content.*;
+import android.graphics.*;
 import android.media.*;
 import android.os.*;
-import java.io.*;
-public class Player extends Activity implements SurfaceHolder.Callback{
- MediaPlayer p; SeekBar seek;Button toggle;Handler timer=new Handler(Looper.getMainLooper());boolean ready;SurfaceView screen;
- public void onCreate(Bundle b){super.onCreate(b);LinearLayout l=new LinearLayout(this);l.setBackgroundColor(0xff111919);l.setOrientation(1);l.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(0,i.getSystemWindowInsetTop(),0,i.getSystemWindowInsetBottom());return i;});
- FrameLayout area=new FrameLayout(this);screen=new SurfaceView(this);screen.getHolder().addCallback(this);area.addView(screen,new FrameLayout.LayoutParams(-1,-1,17));l.addView(area,new LinearLayout.LayoutParams(-1,0,1));
- seek=new SeekBar(this);l.addView(seek);toggle=new Button(this);toggle.setText("正在缓冲…");l.addView(toggle);setContentView(l);
- toggle.setOnClickListener(v->{if(ready){if(p.isPlaying()){p.pause();toggle.setText("播放");}else{p.start();toggle.setText("暂停");}}});
- seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar s,int i,boolean from){if(from&&ready)p.seekTo(i);}public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}});
- }
- public void surfaceCreated(SurfaceHolder holder){
- try{Link l=new Link(this,null);String path="/file?id="+getIntent().getStringExtra("id");long n=getIntent().getLongExtra("size",0);
- p=new MediaPlayer();p.setDisplay(holder);p.setOnErrorListener((mp,a,b)->{ready=false;toggle.setText("网络异常或格式不支持，请返回重试");return true;});
- p.setDataSource(new MediaDataSource(){long base=-1;byte[] cache=new byte[0];
- public synchronized int readAt(long pos,byte[] out,int offset,int count)throws IOException{if(pos>=n)return -1;if(count==0)return 0;
- if(base<0||pos<base||pos>=base+cache.length){try{cache=l.request(path,null,pos,(int)Math.min(n-pos,1048576));base=pos;}catch(Exception e){throw new IOException(e);}}
- int x=(int)(pos-base),k=Math.min(count,cache.length-x);System.arraycopy(cache,x,out,offset,k);return k;}
- public long getSize(){return n;}public void close(){}});
- p.setOnPreparedListener(mp->{ready=true;seek.setMax(mp.getDuration());toggle.setText("暂停");mp.start();
- int w=mp.getVideoWidth(),h=mp.getVideoHeight();View area=(View)screen.getParent();if(w>0&&h>0){float r=Math.min((float)area.getWidth()/w,(float)area.getHeight()/h);screen.setLayoutParams(new FrameLayout.LayoutParams((int)(w*r),(int)(h*r),17));}
- timer.post(new Runnable(){public void run(){if(ready){if(!seek.isPressed())seek.setProgress(p.getCurrentPosition());timer.postDelayed(this,600);}}});});
- p.setOnCompletionListener(mp->toggle.setText("重新播放"));p.prepareAsync();
- }catch(Exception e){toggle.setText("无法打开，请返回重试");}}
- public void surfaceChanged(SurfaceHolder h,int f,int w,int y){}
- public void surfaceDestroyed(SurfaceHolder h){ready=false;timer.removeCallbacksAndMessages(null);if(p!=null){p.release();p=null;}}
+import android.view.*;
+import android.widget.*;
+import java.util.*;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** The queue contains only the current filtered view, never media bytes or an oversized Intent. */
+public final class Player extends DriveUi implements SurfaceHolder.Callback {
+    static final class Clip {
+        final String id,name;final long size;
+        Clip(String id,String name,long size){this.id=id;this.name=name;this.size=size;}
+    }
+    static final class Queue {
+        final String token=UUID.randomUUID().toString();
+        final ArrayList<Clip> clips=new ArrayList<>();
+    }
+    private static volatile Queue pending;
+    static void open(Main owner,List<Object> rows,Main.Cloud first,int request){
+        Queue q=new Queue();
+        int index=-1;
+        for(Object o:rows)if(o instanceof Main.Cloud){
+            Main.Cloud f=(Main.Cloud)o;
+            if(f.kind!=first.kind||f.expiresAt!=0)continue;
+            if(f.id.equals(first.id))index=q.clips.size();
+            q.clips.add(new Clip(f.id,f.name,f.size));
+        }
+        if(index<0){owner.toast("文件已变动，请刷新归档");return;}
+        pending=q;
+        owner.startActivityForResult(new Intent(owner,Player.class).putExtra("queue",q.token)
+            .putExtra("pin",owner.link.pin).putExtra("video",first.kind==Groups.VIDEO)
+            .putExtra("index",index).putExtra("id",first.id).putExtra("name",first.name).putExtra("size",first.size),request);
+    }
+
+    final Handler ui=new Handler(Looper.getMainLooper());
+    final HandlerThread mediaThread=new HandlerThread("TaoDrive-player");
+    Handler media;
+    Queue queue;
+    int index,duration,position,videoW,videoH;
+    boolean video,active,surfaceReady,ready,dragging,playing,completed,paused,error;
+    volatile int generation;
+    volatile RemoteMedia source;
+    MediaPlayer player; // touched only on the media thread
+    Link link;
+    SharedPreferences prefs;
+    FrameLayout area;
+    SurfaceView screen;
+    ImageView poster;
+    TextView title,counter,status,play,previous,next,elapsed,end,tip;
+    SeekBar seek;
+    Clip clip(){return queue.clips.get(index);}
+    String key(){return link.pin+"-"+clip().id;}
+    String clock(int ms){return VideoCovers.time(ms);}
+    public void onCreate(Bundle state){
+        super.onCreate(state);
+        Intent in=getIntent();
+        try{
+            link=new Link(this,null);
+            if(!link.pin.equals(in.getStringExtra("pin")))throw new IllegalStateException();
+        }catch(Exception e){toast("配对信息已变更，请重新打开");finish();return;}
+        prefs=getSharedPreferences("player-resume",0);
+        queue=pending;
+        video=in.getBooleanExtra("video",true);
+        if(queue==null||!queue.token.equals(in.getStringExtra("queue"))){
+            queue=new Queue();
+            Bundle current=state==null?in.getExtras():state;
+            queue.clips.add(new Clip(current.getString("id"),current.getString("name"),current.getLong("size")));
+        }else index=state==null?in.getIntExtra("index",0):state.getInt("index");
+        position=state==null?resumeAt():state.getInt("position");
+        paused=state!=null&&state.getBoolean("paused");
+        getWindow().setStatusBarColor(0xff101b1b);getWindow().setNavigationBarColor(0xff101b1b);
+        mediaThread.start();media=new Handler(mediaThread.getLooper());
+        LinearLayout page=col(null);page.setBackgroundColor(0xff101b1b);
+        page.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
+        LinearLayout top=row(page);pad(top,10,3);
+        control(top,"返回",v->finish());
+        LinearLayout center=col(top);weight(center);pad(center,6,3);
+        title=shortText(bold(center,"",14,WHITE));title.setGravity(Gravity.CENTER);
+        gap(center,3);counter=txt(center,"",12,0xffaeccc4);counter.setGravity(Gravity.CENTER);
+        control(top,"更多",v->{result(true);finish();});
+        area=new FrameLayout(this);area.setBackgroundColor(Color.BLACK);
+        page.addView(area,params(MATCH,0));weight(area);
+        screen=new SurfaceView(this);screen.getHolder().addCallback(this);
+        area.addView(screen,new FrameLayout.LayoutParams(MATCH,MATCH,Gravity.CENTER));
+        poster=new ImageView(this);poster.setScaleType(ImageView.ScaleType.FIT_CENTER);poster.setAlpha(.47f);
+        area.addView(poster,new FrameLayout.LayoutParams(MATCH,MATCH,Gravity.CENTER));
+        status=txt(null,"正在缓冲…",14,WHITE);status.setGravity(Gravity.CENTER);pad(status,14,10);
+        status.setBackground(bg(0xaa172421,12));
+        area.addView(status,new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.CENTER));
+        area.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->fit());
+        area.setOnTouchListener(new View.OnTouchListener(){
+            float x,y;boolean multi;
+            public boolean onTouch(View v,MotionEvent ev){
+                switch(ev.getActionMasked()){
+                    case MotionEvent.ACTION_DOWN:x=ev.getX();y=ev.getY();multi=false;break;
+                    case MotionEvent.ACTION_POINTER_DOWN:multi=true;break;
+                    case MotionEvent.ACTION_UP:
+                        if(multi)break;
+                        float dx=ev.getX()-x,dy=ev.getY()-y;
+                        if(Math.abs(dx)>Math.max(dp(48),v.getWidth()*.12f)&&Math.abs(dx)>1.4f*Math.abs(dy))step(dx<0?1:-1);
+                        else if(Math.hypot(dx,dy)<dp(12))togglePlay();
+                        break;
+                }
+                return true;
+            }
+        });
+        LinearLayout controls=col(page);pad(controls,14,6);
+        tip=txt(controls,"",12,0xffafc4bf);tip.setGravity(Gravity.CENTER);
+        LinearLayout line=row(controls);
+        elapsed=txt(line,"00:00",12,WHITE);
+        seek=new SeekBar(this);line.addView(seek,params(0,42));weight(seek);
+        seek.setProgressTintList(android.content.res.ColorStateList.valueOf(0xff62dcb8));
+        seek.setThumbTintList(android.content.res.ColorStateList.valueOf(0xff62dcb8));
+        end=txt(line,"00:00",12,WHITE);
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar s,int value,boolean user){if(user)elapsed.setText(clock(value));}
+            public void onStartTrackingTouch(SeekBar s){dragging=true;}
+            public void onStopTrackingTouch(SeekBar s){
+                dragging=false;if(!ready)return;
+                int target=position=s.getProgress(),ticket=generation;
+                completed=false;
+                media.post(()->{if(ticket==generation&&player!=null)try{player.seekTo(target,MediaPlayer.SEEK_CLOSEST_SYNC);}catch(Exception ignored){}});
+            }
+        });
+        LinearLayout bar=row(controls);
+        previous=control(bar,video?"上一个":"上一首",v->step(-1));weight(previous);
+        play=control(bar,"缓冲中",v->togglePlay());weight(play);play.setBackground(touch(0xff14564a,20));
+        next=control(bar,video?"下一个":"下一首",v->step(1));weight(next);
+        setContentView(page);labels();
+    }
+    TextView control(LinearLayout p,String s,View.OnClickListener f){
+        TextView b=action(p,s,f);b.setTextColor(0xffb2f2df);pad(b,9,8);return b;
+    }
+    void labels(){
+        title.setText(clip().name);
+        counter.setText((index+1)+" / "+queue.clips.size()+"  ·  "+size(clip().size));
+        previous.setEnabled(index>0);next.setEnabled(index+1<queue.clips.size());
+        previous.setAlpha(previous.isEnabled()?1:.35f);next.setAlpha(next.isEnabled()?1:.35f);
+        tip.setText(queue.clips.size()>1?"左右滑动切换  ·  轻点画面播放或暂停":"轻点画面播放或暂停");
+        result(false);
+    }
+    void result(boolean more){
+        setResult(Activity.RESULT_OK,new Intent().putExtra("played",clip().id).putExtra("video",video).putExtra("more",more));
+    }
+    void step(int delta){
+        int target=index+delta;
+        if(target<0||target>=queue.clips.size()){toast(delta<0?"已经是第一个":"已经是最后一个");return;}
+        remember();index=target;paused=false;position=resumeAt();labels();load();
+    }
+    void fit(){
+        if(videoW<=0||videoH<=0||area.getWidth()==0||area.getHeight()==0)return;
+        float ratio=Math.min(area.getWidth()/(float)videoW,area.getHeight()/(float)videoH);
+        int w=Math.max(1,Math.round(videoW*ratio)),h=Math.max(1,Math.round(videoH*ratio));
+        if(screen.getWidth()!=w||screen.getHeight()!=h)screen.setLayoutParams(new FrameLayout.LayoutParams(w,h,Gravity.CENTER));
+    }
+    void message(String msg){status.setText(msg);status.setVisibility(msg.isEmpty()?View.GONE:View.VISIBLE);}
+    void state(boolean now){
+        playing=now;area.setKeepScreenOn(now);
+        play.setText(now?"暂停":completed?"重播":"播放");
+        message(video?(now?"":completed?"播放完毕":"已暂停"):(now?"正在播放音频":"已暂停"));
+    }
+    void togglePlay(){
+        if(error){paused=false;load();return;}
+        if(!ready)return;
+        int ticket=generation;
+        boolean start=!playing,replay=completed;
+        paused=!start;completed=false;state(start);
+        media.post(()->{
+            if(ticket!=generation||player==null)return;
+            try{if(replay)player.seekTo(0);if(start)player.start();else player.pause();}
+            catch(Exception e){failed(ticket);}
+        });
+    }
+    void failed(int ticket){
+        ui.post(()->{
+            if(ticket!=generation)return;
+            error=true;ready=playing=false;seek.setEnabled(false);play.setText("重试");area.setKeepScreenOn(false);
+            message("网络异常或手机不支持此格式\n点按重试，也可以左右滑动切换");
+        });
+    }
+    void post(int ticket,Runnable action){ui.post(()->{if(ticket==generation)action.run();});}
+    void sample(int ticket,MediaPlayer mp){
+        if(ticket!=generation||mp!=player)return;
+        try{
+            int pos=mp.getCurrentPosition();
+            post(ticket,()->{if(!dragging&&!completed&&ready){position=pos;elapsed.setText(clock(pos));seek.setProgress(pos);}});
+            media.postDelayed(()->sample(ticket,mp),500);
+        }catch(Exception ignored){}
+    }
+    void captureFrame(int ticket,String key){
+        if(ticket!=generation||!active||!surfaceReady||videoW<=0||videoH<=0||error)return;
+        float scale=352f/Math.max(videoW,videoH);
+        final long ms=duration;
+        try{
+            Bitmap frame=Bitmap.createBitmap(Math.max(1,Math.round(videoW*scale)),Math.max(1,Math.round(videoH*scale)),Bitmap.Config.ARGB_8888);
+            PixelCopy.request(screen,frame,result->{
+                if(result==PixelCopy.SUCCESS&&ticket==generation)VideoCovers.fromPlayback(getApplicationContext(),key,frame,ms);
+                else frame.recycle();
+            },media);
+        }catch(IllegalArgumentException|OutOfMemoryError ignored){}
+    }
+    void load(){
+        if(!active||!surfaceReady)return;
+        stopStream();
+        int ticket=generation;
+        final Clip item=clip();
+        final int resume=position;
+        final boolean start=!paused;
+        videoW=videoH=duration=0;completed=error=dragging=false;
+        seek.setEnabled(false);seek.setProgress(0);elapsed.setText(clock(resume));end.setText("–:––");
+        play.setText("缓冲中");message("正在缓冲…");poster.setImageDrawable(null);poster.setVisibility(View.VISIBLE);
+        final Surface surface=screen.getHolder().getSurface();
+        media.post(()->{
+            if(ticket!=generation)return;
+            try{
+                String key=link.pin+"-"+item.id;
+                Bitmap cover=video?CloudThumbs.readVideo(this,key):null;
+                if(cover!=null)post(ticket,()->poster.setImageBitmap(cover));
+                if(ticket!=generation)return;
+                RemoteMedia src=new RemoteMedia(link,item.id,item.size,false);source=src;
+                if(ticket!=generation){src.close();return;}
+                MediaPlayer mp=player=new MediaPlayer();
+                mp.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(video?AudioAttributes.CONTENT_TYPE_MOVIE:AudioAttributes.CONTENT_TYPE_MUSIC).build());
+                mp.setSurface(surface);
+                mp.setOnErrorListener((p,a,b)->{failed(ticket);return true;});
+                mp.setOnVideoSizeChangedListener((p,w,h)->post(ticket,()->{videoW=w;videoH=h;fit();}));
+                mp.setOnInfoListener((p,what,arg)->{
+                    post(ticket,()->{
+                        if(error)return;
+                        if(what==MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START){
+                            poster.setVisibility(View.GONE);
+                            if(video&&cover==null)ui.postDelayed(()->captureFrame(ticket,key),450);
+                        }
+                        if(what==MediaPlayer.MEDIA_INFO_BUFFERING_START&&playing)message("正在缓冲…");
+                        if(what==MediaPlayer.MEDIA_INFO_BUFFERING_END&&playing)message(video?"":"正在播放音频");
+                    });
+                    return false;
+                });
+                mp.setOnCompletionListener(p->post(ticket,()->{
+                    if(error)return;
+                    completed=true;position=0;elapsed.setText(clock(duration));seek.setProgress(duration);state(false);remember();
+                }));
+                mp.setOnPreparedListener(p->{
+                    if(ticket!=generation||p!=player)return;
+                    try{
+                        int d=Math.max(0,p.getDuration()),w=p.getVideoWidth(),h=p.getVideoHeight();
+                        int at=resume>0&&resume<d-1500?resume:0;
+                        if(at>0)p.seekTo(at,MediaPlayer.SEEK_CLOSEST_SYNC);
+                        if(start)p.start();
+                        post(ticket,()->{
+                            ready=true;duration=d;position=at;videoW=w;videoH=h;fit();
+                            if(video)VideoCovers.remember(key,d);
+                            seek.setMax(Math.max(1,d));seek.setEnabled(d>0);seek.setProgress(at);end.setText(clock(d));
+                            state(start);
+                            if(at>0)tip.setText("从 "+clock(at)+" 继续播放  ·  拖动进度条可回到开头");
+                            ui.postDelayed(()->{if(ticket==generation)poster.setVisibility(View.GONE);},1200);
+                        });
+                        sample(ticket,p);
+                    }catch(Exception e){failed(ticket);}
+                });
+                mp.setDataSource(src);
+                if(ticket==generation)mp.prepareAsync();
+            }catch(Exception e){failed(ticket);}
+        });
+    }
+    void stopStream(){
+        generation++;
+        ready=playing=false;
+        if(area!=null)area.setKeepScreenOn(false);
+        RemoteMedia old=source;if(old!=null)old.cancel();
+        if(media!=null)media.post(()->{
+            RemoteMedia src=source;source=null;
+            if(src!=null)src.close();
+            if(player!=null){player.release();player=null;}
+        });
+    }
+    // Keep only the most recent 64 unfinished positions, scoped to the paired NAS.
+    int resumeAt(){
+        if(!video)return 0;
+        try{
+            JSONArray a=new JSONArray(prefs.getString("recent","[]"));
+            for(int i=0;i<a.length();i++){
+                JSONObject o=a.getJSONObject(i);if(key().equals(o.optString("key")))return o.optInt("ms");
+            }
+        }catch(Exception ignored){}
+        return 0;
+    }
+    void remember(){
+        if(!video||prefs==null||duration<=0)return;
+        try{
+            JSONArray a=new JSONArray(prefs.getString("recent","[]")),out=new JSONArray();
+            if(!completed&&position>5000&&duration-position>4000)out.put(new JSONObject().put("key",key()).put("ms",position));
+            for(int i=0;i<a.length()&&out.length()<64;i++){
+                JSONObject o=a.getJSONObject(i);if(!key().equals(o.optString("key")))out.put(o);
+            }
+            prefs.edit().putString("recent",out.toString()).apply();
+        }catch(Exception ignored){}
+    }
+    protected void onResume(){super.onResume();active=true;if(surfaceReady)load();}
+    protected void onPause(){active=false;remember();stopStream();super.onPause();}
+    protected void onSaveInstanceState(Bundle out){
+        super.onSaveInstanceState(out);
+        if(queue==null)return;
+        out.putInt("index",index);out.putInt("position",position);out.putBoolean("paused",paused);
+        out.putString("id",clip().id);out.putString("name",clip().name);out.putLong("size",clip().size);
+    }
+    public void surfaceCreated(SurfaceHolder h){surfaceReady=true;if(active)load();}
+    public void surfaceChanged(SurfaceHolder h,int format,int w,int height){fit();}
+    public void surfaceDestroyed(SurfaceHolder h){surfaceReady=false;stopStream();}
+    protected void onDestroy(){
+        stopStream();ui.removeCallbacksAndMessages(null);
+        if(screen!=null)screen.getHolder().removeCallback(this);
+        if(media!=null)mediaThread.quitSafely();
+        if(isFinishing()&&pending==queue)pending=null;
+        super.onDestroy();
+    }
 }

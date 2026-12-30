@@ -44,6 +44,40 @@ final class CloudThumbs {
         }
         return result;
     }
+    private static File videoFile(Context c,String key){
+        return new File(new File(c.getCacheDir(),"cloud-thumbnails-v1"),key+".v1");
+    }
+    static Bitmap readVideo(Context c,String key){
+        if(!key.matches("[a-f0-9]{64}-[a-f0-9]{64}"))return null;
+        File file=videoFile(c,key);
+        synchronized(disk){
+            if(!file.isFile()||file.length()>MAX_BYTES)return null;
+            try(DataInputStream in=new DataInputStream(new BufferedInputStream(new FileInputStream(file)))){
+                long duration=in.readLong();
+                Bitmap hit=BitmapFactory.decodeStream(in);
+                if(hit!=null){
+                    file.setLastModified(System.currentTimeMillis());
+                    VideoCovers.remember(key,duration);
+                    return hit;
+                }
+            }catch(IOException ignored){}
+            file.delete();return null;
+        }
+    }
+    static void storeVideo(Context c,String key,Bitmap image,long ms){
+        if(!key.matches("[a-f0-9]{64}-[a-f0-9]{64}"))return;
+        File file=videoFile(c,key),dir=file.getParentFile();
+        synchronized(disk){
+            if(!dir.isDirectory()&&!dir.mkdirs())return;
+            try{
+                try(DataOutputStream out=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(file)))){
+                    out.writeLong(ms);
+                    if(!image.compress(Bitmap.CompressFormat.JPEG,82,out))throw new IOException();
+                }
+                if(writes++%24==0)trim(dir);
+            }catch(IOException ignored){file.delete();}
+        }
+    }
     private static void trim(File dir){
         File[] entries=dir.listFiles();
         if(entries==null)return;

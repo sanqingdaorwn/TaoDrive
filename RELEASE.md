@@ -1,12 +1,12 @@
-# 桃夭云盘 0.6 · 存储与备份
+# 桃夭云盘 0.7 · 视频浏览
 
-管理主存储和备份位置，查看容量、备份任务与可用版本。
+改善 NAS 视频预览、切换和返回相册的位置。此版更新手机端，Windows 服务沿用 0.6。
 
 ## 下载
 
-- `TaoDrive-Windows-0.6.zip` 用于Windows NAS 服务端安装。
-- `TaoDrive-0.6.apk` 用于Android 手机历史版安装。
-- `TaoDrive-source-0.6.zip` 用于查看或继续开发本版工程。
+- `TaoDrive-Windows-0.7.zip` 用于Windows NAS 服务端安装。
+- `TaoDrive-0.7.apk` 用于Android 手机历史版安装。
+- `TaoDrive-source-0.7.zip` 用于查看或继续开发本版工程。
 
 ## 安装与升级
 

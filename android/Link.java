@@ -88,6 +88,9 @@ class Link {
     if(status!=wanted)throw new IllegalStateException("NAS HTTP "+status+(status==401||status==403?" · 请重新配对":status==409?" · 请重新同步以续传":""));
  }
  byte[] request(String path,byte[] body,long start,int count)throws Exception{
+    return request(path,body,start,count,null);
+ }
+ byte[] request(String path,byte[] body,long start,int count,RemoteMedia source)throws Exception{
     JSONArray a=cfg.getJSONArray("hosts");LinkedHashSet<String> all=new LinkedHashSet<>();
     String preferred=localFirst();
     if(!preferred.isEmpty())all.add(preferred);
@@ -98,7 +101,9 @@ class Link {
         HttpsURLConnection u=null;
         boolean complete=false;
         try{
+            if(source!=null)source.checkOpen();
             u=connect(h,path);
+            if(source!=null)source.bind(u);
             if(count>0)u.setRequestProperty("Range","bytes="+start+"-"+(start+count-1));
             if(body!=null){
                 u.setDoOutput(true);u.setRequestMethod((path.equals("/pair")||path.equals("/sources")||path.equals("/trash")||path.equals("/restore")||path.equals("/storage"))?"POST":"PUT");
@@ -107,6 +112,19 @@ class Link {
             }
             expect(u,count>0?206:200);
             host=h;
+            if(source!=null){
+                byte[] result=new byte[count];
+                try(InputStream in=u.getInputStream()){
+                    for(int offset=0;offset<count;){
+                        source.checkOpen();
+                        int n=in.read(result,offset,count-offset);
+                        if(n<0)throw new EOFException();
+                        offset+=n;
+                    }
+                }
+                complete=true;
+                return result;
+            }
             if(path.startsWith("/thumb?")){
                 try(InputStream in=u.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
                     byte[] buf=new byte[16384];int n;
@@ -120,9 +138,10 @@ class Link {
             }
             byte[] result=read(u.getInputStream());complete=true;return result;
         }catch(IOException x){
+            if(source!=null)source.checkOpen();
             last=x;
             if(h.equals(preferred))retryLan=android.os.SystemClock.elapsedRealtime()+20000;
-        }finally{if(!complete&&u!=null)u.disconnect();}
+        }finally{if(source!=null)source.unbind();if(!complete&&u!=null)u.disconnect();}
     }
     throw new IOException("直连失败 · 请检查网络与 NAS 后重试，已上传分块保留",last);
  }
