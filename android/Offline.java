@@ -61,30 +61,7 @@ final class Offline extends SQLiteOpenHelper {
             info.put("Items",rows);return new Catalog(info);
         }
     }
-    // Only reuse completed results from this interrupted run. Rechecking
-    // before a system trash request never reads these checkpoints.
-    void checkpoints(Map<String,String> out,long since){
-        try(Cursor c=getReadableDatabase().rawQuery("SELECT id,state FROM safety WHERE stamp>=? AND stamp<=?",
-                new String[]{String.valueOf(since),String.valueOf(System.currentTimeMillis())})){
-            while(c.moveToNext())out.put(c.getString(0),c.getString(1));
-        }
-    }
-    void prepareLocal(long since){
-        android.database.sqlite.SQLiteDatabase d=getWritableDatabase();
-        d.execSQL("CREATE TABLE IF NOT EXISTS inspection(uri TEXT PRIMARY KEY, rev TEXT, id TEXT, run INTEGER)");
-        d.delete("inspection","run<>?",new String[]{String.valueOf(since)});
-    }
-    String localHash(Library.Doc f,long run){
-        if(f.revision().isEmpty())return null;
-        try(Cursor c=getReadableDatabase().rawQuery("SELECT id FROM inspection WHERE uri=? AND rev=? AND run=?",
-                new String[]{f.uri.toString(),f.revision(),String.valueOf(run)})){
-            return c.moveToFirst()?c.getString(0):null;
-        }
-    }
-    void localHash(Library.Doc f,long run,String id){
-        if(!f.revision().isEmpty())getWritableDatabase().execSQL("INSERT OR REPLACE INTO inspection VALUES(?,?,?,?)",
-            new Object[]{f.uri.toString(),f.revision(),id,run});
-    }
+    // Cached labels never authorize a phone cleanup.
     void state(String id,String state){
         getWritableDatabase().execSQL("INSERT OR REPLACE INTO safety VALUES(?,?,?)",new Object[]{id,state,System.currentTimeMillis()});
     }

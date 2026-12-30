@@ -24,6 +24,11 @@ final class VideoCovers {
     static void remember(String key,long ms){if(ms>0)lengths.put(key,ms);}
     // Supply the visible cell immediately if a decoder only works during actual playback.
     static final LruCache<String,Bitmap> rendered=new LruCache<>(4);
+    static void cachePoster(Context c,String key,Bitmap image){
+        Long ms=lengths.get(key);
+        rendered.put(key,image);
+        CloudThumbs.storeVideo(c,key,image,ms==null?0:ms);
+    }
     static void fromPlayback(Context context,String key,Bitmap frame,long ms){
         rendered.put(key,frame);failed.remove(key);remember(key,ms);
         CloudThumbs.storeVideo(context,key,frame,ms);

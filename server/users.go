@@ -40,6 +40,7 @@ type outcome struct {
 }
 type userView struct {
 	profile
+	Check   checkInfo
 	Devices []device
 }
 type directoryView struct {
@@ -207,6 +208,7 @@ func (a *accounts) attach(p profile, create bool) error {
 		go d.maintainTrash()
 		go d.cleanStreams()
 	}
+	d.initCheck(owner.storage)
 	return nil
 }
 func (a *accounts) snapshot() directoryView {
@@ -214,7 +216,7 @@ func (a *accounts) snapshot() directoryView {
 	defer a.RUnlock()
 	view := directoryView{Busy: a.busy, Result: a.result, Warning: a.warning}
 	for _, u := range a.entries {
-		view.Users = append(view.Users, userView{u.profile, u.drive.members()})
+		view.Users = append(view.Users, userView{u.profile, u.drive.check.info(), u.drive.members()})
 	}
 	sort.Slice(view.Users, func(i, j int) bool {
 		x, y := view.Users[i], view.Users[j]
@@ -318,6 +320,11 @@ func (a *accounts) execute(c action) (string, error) {
 		}
 		u.profile = p
 		d.disabled = p.Disabled
+		if p.Disabled {
+			if v := d.check.info(); v.Status == "running" {
+				_ = d.check.command("pause", v.Run)
+			}
+		}
 		d.code = ""
 		os.Remove(filepath.Join(d.root, "Pair.html"))
 		return c.ID, nil

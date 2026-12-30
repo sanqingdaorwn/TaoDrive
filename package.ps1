@@ -3,7 +3,7 @@ $ErrorActionPreference="Stop"
 Push-Location $PSScriptRoot
 try {
     $output=Split-Path $PSScriptRoot -Parent
-    $version="0.9.1"
+    $version="0.9.3"
     $inputs=@{
         "release\TaoDrive.apk"="TaoDrive-$version.apk"
         "release\TaoDrive-$version-preview.apk"="TaoDrive-$version-preview.apk"
@@ -17,11 +17,12 @@ try {
     $common=@("release\00-一键启动服务端.cmd","release\ZXing-LICENSE.txt","release\x-image-LICENSE.txt","release\go-qrcode-LICENSE.txt","release\使用说明.txt","release\存储与备份.txt","release\升级前先读.txt","release\核验归档.cmd")
     $win=@("release\TaoDesk.exe","release\TaoDrive.exe","release\tools","使用与交接.md")+$common
     Compress-Archive -LiteralPath $win -DestinationPath "$output\TaoDrive-Windows-$version.zip" -CompressionLevel Fastest -Force
+    Compress-Archive -LiteralPath "release\TaoDesk.exe","release\TaoDrive.exe","release\00-一键启动服务端.cmd" -DestinationPath "$output\TaoDrive-$version-服务端升级补丁.zip" -CompressionLevel Fastest -Force
     # Preserve relative folders in the source archive.
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zipPath="$output\TaoDrive-source-$version.zip"
     $sourceFiles=@(Get-ChildItem -LiteralPath "server","desktop","android","client","qa","signing" -File -Recurse | Where-Object { $_.FullName -notmatch '[\\/](build|\.gradle|\.git)[\\/]' -and $_.Extension -in '.go','.mod','.sum','.cs','.ico','.java','.jar','.xml','.ps1','.gradle','.py','.txt','.apk' })
-    $sourceFiles+=Get-Item -LiteralPath ($common+@("使用与交接.md","TSD.md","build.ps1","build-windows.ps1","build-apk.ps1","build-android-test.ps1","CheckQR.java","selftest.py","package.ps1"))
+    $sourceFiles+=Get-Item -LiteralPath ($common+@("使用与交接.md","TSD.md","build.ps1","build-windows.ps1","build-server.ps1","build-apk.ps1","build-android-test.ps1","CheckQR.java","selftest.py","package.ps1"))
     $outStream=[IO.File]::Open($zipPath,[IO.FileMode]::Create,[IO.FileAccess]::Write)
     try {
         $zip=[IO.Compression.ZipArchive]::new($outStream,[IO.Compression.ZipArchiveMode]::Create,$true,[Text.Encoding]::UTF8)

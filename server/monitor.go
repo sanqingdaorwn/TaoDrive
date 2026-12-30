@@ -156,6 +156,7 @@ func (d *Drive) begin(server *http.Server) {
 					log.Print("备份或核验尚未结束，请完成后退出")
 					continue
 				}
+				d.users.checkpointJobs()
 				server.Shutdown(context.Background())
 				close(m.stopped)
 				return

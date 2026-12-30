@@ -49,10 +49,10 @@ final class Spaces {
                     new AlertDialog.Builder(a).setTitle("空间名称").setView(f).setPositiveButton("保存",(b,j)->p.edit().putString("name."+pin,f.getText().toString()).apply()).show();return;}
                 if(pin.equals(a.link.pin)){a.toast("当前空间正在使用");return;}
                 if(n==2){p.edit().remove("space."+pin).apply();return;}
-                if(a.busy||Transfers.running||SafetyService.busy()){a.toast("请先结束传输或暂停副本检查");return;}
+                if(a.busy||Transfers.running){a.toast("请先结束传输");return;}
                 new AlertDialog.Builder(a).setTitle("切换空间？").setMessage("将暂停手机的定期备份并重置上传范围，NAS 原件保持不变。")
                     .setPositiveButton("切换",(b,j)->{
-                        if(a.busy||Transfers.running||SafetyService.busy()||SyncJob.active.get()>0){a.toast("请等待当前任务结束再切换");return;}
+                        if(a.busy||Transfers.running||SyncJob.active.get()>0){a.toast("请等待当前任务结束再切换");return;}
                         String config=p.getString("space."+pin,"");
                         try{if(!pin.equals(new Link(a,config).pin))throw new IOException();}
                         catch(Exception invalid){a.toast("配对信息不可用，请重新扫码");return;}
@@ -75,7 +75,7 @@ final class Spaces {
     static void update(Main a){
         a.perform("检查 NAS 更新目录…",()->{
             int code=new JSONObject(a.link.get("/updates")).getInt("Version");
-            if(code<=10)return "NAS 未提供更新版本";
+            if(code<=12)return "NAS 未提供更新版本";
             a.ui.post(()->new AlertDialog.Builder(a).setTitle("有新版客户端 · "+code)
              .setMessage("从当前 NAS 下载更新包并交给系统确认安装。").setNegativeButton("取消",null).setPositiveButton("下载",(d,i)->install(a,code)).show());
             return "";

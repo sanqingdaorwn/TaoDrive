@@ -1,13 +1,166 @@
-﻿# 桃夭云盘 0.9.2 · Windows 服务端补丁
+﻿# 桃夭云盘 0.9.3 · 技术交接与文件索引
 
-本目录由 0.9.1 多用户工程的 server、desktop 和未改动的 client 源码组成，手机端仍用原工程。文档《使用与交接》列出用户操作和风险提示。
+## 1. 版本与新增入口
 
-| 入口 | 变化 |
+以 0.9.1 手机和 0.9.2 服务端为基础，沿用多用户、直连、管理端与回收站修复。源码路径相对工程目录，安装包及恢复边界见《使用与交接》。手机客户端版本号 12，包名 cn.taodrive，独立预览包为 cn.taodrive.preview091。
+
+- client/Client.cs 管理账号、筛选、文件夹拖入、预览与传输重试。client/DriveApi.cs 负责凭据保存、配对、接口请求和传输校验。client/TaoClient.ico 为图标。release/TaoClient.exe 可独立运行。
+- desktop/Users.cs 管理用户与备份，server/users.go 在同一端口按用户标识路由并检查完整凭据。管理指令由本机控制通道发起。主库位于 TaoVault，普通用户位于 TaoUsers/<用户编号>，账号表在 Catalog/Library.sqlite，不可当缓存删除。member.go 负责普通用户独立备份和恢复，主库任务不包含普通用户。
+- 手机首页通过 android/Safety.java 和 ReplicaClient.java 发出任务指令并缓存报告。server/checks.go 与 internal/storage/review.go 在服务端执行。每个账号各自保存结果，TLS 证书相同也不代表相同账号。旧手机检查服务已移出 APK，历史源码和相应的旧用例在 qa/Legacy-*.java.txt。
+- QA 源码包括 server/users_test.go、server/internal/pool/users_test.go、server/windows_client_test.go、qa/ClientFlow.cs、qa/control_flow.py、qa/SafetyFlowTest.java。qa/windows-tests.ps1 和 qa/android-tests.ps1 为历史测试入口。
+
+### 0.9.3 副本检查与续跑
+
+1. 按账号授权访问 GET /safety/job?run=任务编号&offset=游标。POST 同一路径发送 JSON 对象，Op 可为 start、full、pause、resume、cancel，Run 必须等于刚读到的值。首次空串。控制失败返回 Error，客户端重新取状态。检查状态有 idle、running、paused、done、cancelled、failed。
+2. 每页返回 Done、Total、Safe、Single、Unavailable、Failed、Skipped、Reused、Now、Offset、Next 等字段及最多 384 条 Rows。每条包括 ID、State、At。At 与 Now 为服务端毫秒时钟，复用记录保留原检查时间。游标失效将从第 0 条返回。没有 600 条的任务终止条件。手机关闭后停止轮询，服务端继续运行。收回结果仅影响本机显示。
+3. 每个账号目录中的 Catalog/CopyCheck-v1.json 通过临时文件持久化，按数量或约 4 秒在文件边界保存。启动加载、手动续跑会先重读最新清单，用路径、文件长度、修改时间和备份盘身份检查可复用记录，过期和变更项目重新读。中断的单个大文件从头读。双盘命中必须是当前用户的最新版本中 Archive 引用的对象。进度文件不属于备份快照。
+4. 后台摘要计算一次仅允许一个账号读盘，按 512 KiB 分段，在每段处理暂停、关闭或主动让出资源。传输、播放和备份不使用该任务槽。新的副本检查不请求全库冻结。原来的 Windows 完整性核验和备份锁定规则保持不变。
+5. android/ReplicaClient.java 每次只拉一页，SQLite 同一事务更新 safety 与 replica_cursor。界面按用户隔离并仅更新可见徽标，超过 24 小时的记录不授权清理。清理仍走 /safety?fresh=1，强制重新核对三份内容。离线、仅名称匹配和缓存命中均不能单独授权清理。
+6. android/PlayerPages.java 在 TextureView 所在页面两侧显示相邻封面，松手时 ValueAnimator 切页或回弹。Player 处理系统转向、手动方向与解码器生命周期。GalleryGestures.java 处理双指改变列数与长按滑选。上传所选使用绑定账号、URI 及文件版本的 workItems，独立于定期备份范围。QA 入口保留，历史手机前台任务用例不再适用于本版。
+
+## 2. 功能、调用路径和边界
+
+以下接口名用于搜索源码。以 `android/Link.java` 和 `server/main.go` 的实际请求、路由、鉴权为准。修改字段时同时考虑手机本地缓存和旧归档兼容。
+
+| 用户操作 | 安卓侧 | Windows 侧与数据流 |
+| --- | --- | --- |
+| 扫码配对、局域网或 IPv6 连接 | Scan → Main → Link，Spaces 管理多个空间和自备 DDNS | main.go、control.go 处理 `/pair`、`/addresses`。默认 TCP 24483，经 HTTPS 直连，校验已配对的服务端身份。域名的 AAAA 记录需自行维护 |
+| 扫描相册、选择备份、上传与续传 | Library、Groups、Catalog → Transfers 或 SyncJob → Link。ArchiveIndex 记录 NAS 已确认的版本 | `/upload`、`/verify`、`/sources` 关联 main.go、stream.go、catalog.go。重复内容可复用原件，补充来源目录。手机上传和 NAS 到第二盘备份是两项独立任务 |
+| 浏览归档、排序、离线查看 | Main、Offline、AlbumTools、CloudThumbs | `/manifest`、`/list`、`/thumb` 对应 pages.go、index_windows.go、thumbnail.go。分页更新索引，离线只能看已缓存的列表与部分封面。全库排序仍占手机内存 |
+| 预览、放大、视频切换和清晰度 | PhotoView、ZoomPhoto、Player、RemoteMedia、VideoCovers | `/file` 读取原件，`/stream` 对应 extras.go 的转码。原画或 1080p、720p、480p 可选，首次转码需等 FFmpeg 生成文件，消耗 CPU 和临时磁盘空间 |
+| 智能相册、重命名、创建目录、移动和复制 | Extras、AlbumTools、Catalog | `/organize`、`/sources` 修改分类元数据。按时间、地点、相机、截图等归类。人像扫描判断是否含人脸，姓名手动标记，相似图片按缩略图估计。新目录随选中文件建立 |
+| NAS 删除和恢复 | Main 的多选与回收站操作 | `/trash`、`/restore` 对应 trash.go。NAS 回收站保留 30 天。同一内容在多个虚拟目录共享一个归档对象，删除会影响这些目录 |
+| 检查副本、释放手机空间 | Safety → ReplicaClient → NAS，清理经 Link → Android 系统回收站 | /safety/job 由 checks.go 执行。`/safety` 对应 internal/storage/safety.go。必须区分近期核验记录与本次实际核验，详见第 9 节 |
+| 备份硬盘、定时备份、历史恢复 | Storage | `/storage` 进入 internal/storage/。NAS 本机执行复制和恢复。独立备份盘与存放原件的扩展盘用途不同 |
+| 应用锁、保险箱、外观 | Privacy、SafeBox、DriveUi | 应用锁依赖系统凭据或支持的生物识别。保险箱在手机加密后上传独立副本，单个文件上限 32 MiB，原明文保留，文件名可能可见，密码丢失无法找回 |
+| 设备管理、性能和扩容 | Spaces、Storage | TaoDesk.cs、Advanced.cs 与 Go 控制逻辑协作。只有主用户具有存储管理权限。普通用户共用端口、各自独立存储。独立空间各用一套目录、身份、端口和进程，无 Windows 账户级隔离 |
+| 软件更新 | Spaces 请求 `/updates` | extras.go、Upgrade.cs 从管理员维护的本机 Updates 目录发现新包，Windows 更新可保留旧 EXE。没有公共更新源。仅放入可信安装文件 |
+
+## 3. 安卓客户端逐文件索引
+
+以下路径均位于 `android/`。界面主要通过 Java 动态创建，主工程由 PowerShell 构建。
+
+| 文件 | 职责 |
 | --- | --- |
-| desktop/Advanced.cs、Users.cs | 通过 Rows 统一兼容 ArrayList、数组和空列表，扩展盘可手动刷新，隔离各标签初始化失败 |
-| desktop/TaoDesk.cs、Upgrade.cs | 区分严重异常、次级提醒和检查中状态。Windows 本地更新编号 11，Android 版本保持不变 |
-| server/report.go、monitor.go | 管理中心手动与每周任务共用核验实现，以当前主库状态区分在库、回收站、已清理及仅有历史记录的对象 |
-| server/internal/storage/scrub.go、manager.go | 最新主库快照与 Objects 对象去重检查，区分读取、长度与哈希问题，排除检查中切盘及移动旧版本 |
-| server/internal/storage/safety.go | 核对主库清理条件时要求最新快照标为有效归档。核验期间阻止整理或撤回整理 |
+| AndroidManifest.xml | 包名、版本、系统权限、应用入口、页面、后台服务和定时任务声明 |
+| Main.java | 启动入口与页面协调，首页、相册、归档、传输、我的、列表选择、排序、上传和回收站交互 |
+| DriveUi.java | 共用控件、主题色、深浅模式、尺寸、圆角和布局方法 |
+| res/drawable/icon.xml | 应用矢量图标资源 |
+| Scan.java | 打开相机并识别 NAS 配对二维码 |
+| zxing.jar | ZXing 二维码解码依赖，编译、打包及部分辅助脚本使用 |
+| Link.java | HTTPS 请求、证书身份校验、直连地址选择、配对、文件上传下载和网络异常处理 |
+| Spaces.java | 保存和切换已配对空间，管理域名、地址刷新、客户端版本检查与安装入口 |
+| Library.java | 媒体权限、MediaStore 和用户选择的文档目录，读取 URI、文件大小与版本信息 |
+| Groups.java | 按媒体种类、路径与文件名归类，匹配相机、录屏、音乐等备份范围 |
+| Catalog.java | 本机媒体来源路径、拍摄时间、位置权限和元数据整理，向 NAS 补交来源 |
+| ArchiveIndex.java | 手机 SQLite 表按设备、URI、文件版本保存已确认归档的内容编号，用于减少重复传输 |
+| Offline.java | 保存 NAS 清单页及状态，增量更新与离线浏览。与 ArchiveIndex 的上传记录分开 |
+| AlbumTools.java | 相册工具栏、搜索、日期筛选、收藏和标记交互 |
+| Extras.java | 智能筛选、人像和相似图片扫描、人物标签、文件与虚拟目录整理、扩展设置 |
+| CloudThumbs.java | NAS 图片缩略图、视频封面的读取、磁盘缓存和缓存回收 |
+| VideoCovers.java | 视频时长、取帧、已有播放画面复用和封面加载 |
+| PhotoView.java | 图片预览界面、原图解码、翻页和预览控件 |
+| ZoomPhoto.java | 双击、双指缩放、平移、还原及翻页手势协调 |
+| PlayerPages.java | 邻页封面预取、拖动转场、边缘回弹和动画取消 |
+| GalleryGestures.java | 手机及归档双指排布、连续滑选与滚动 |
+| Player.java | 视频播放器、上下条切换、进度、倍速、全屏、画质、亮度和音量手势 |
+| RemoteMedia.java | 供播放器按偏移读取远端内容，分段缓存、切换资源、取消读取和关闭连接 |
+| Transfers.java | 前台上传服务、通知、任务排序、暂停、继续、取消和重试，在传输检查点响应控制 |
+| SyncJob.java | Android JobService 定期上传入口，由系统调度，执行时间会受省电策略影响 |
+| Storage.java | 手机端 NAS 磁盘容量、备份盘选择、计划、进度、历史记录及恢复页面 |
+| ReplicaClient.java | NAS 检查控制、分页游标和手机 SQLite 结果缓存 |
+| Safety.java | 文件安全徽标、检查副本、候选筛选、释放前复核及手机回收站确认 |
+| Privacy.java | Application 生命周期和应用锁，控制进入、回到前台时的身份确认 |
+| SafeBox.java | 保险箱口令和导入导出流程，使用 PBKDF2 派生密钥与 AES-GCM 保护 .tdsafe 副本 |
 
-在 Windows x64 使用 .NET Framework 4.8 和 Go 1.26.4。运行 build-server.ps1 编译管理中心及后台。build-windows.ps1 额外编译原电脑客户端。使用 package-server.ps1 生成轻量补丁、完整包和源代码。源代码 ZIP 不重复包含 FFmpeg，请从完整包复制 tools 到 release 下后打完整包。打包脚本不采集本地用户库。
+## 4. Windows 管理端与服务器逐文件索引
+
+### desktop/ · C# WinForms
+
+| 文件 | 职责 |
+| --- | --- |
+| TaoDesk.cs | 主窗体、托盘、启动和关闭后台 Go 程序、读取服务状态、配对及存储管理入口 |
+| Advanced.cs | 管理与维护页，CPU、内存、磁盘和网络曲线，硬盘健康、设备撤销、独立空间、限速、维护、副本检查进度、扩展盘和备份策略。部分硬件不提供完整 SMART 数据 |
+| Upgrade.cs | 本地版本发现、更新确认、更换 Windows 程序及保留旧程序 |
+
+### server/ · Go 服务
+
+| 文件 | 职责 |
+| --- | --- |
+| go.mod | 模块 taodrive、Go 版本与 go-qrcode、x/image 等依赖 |
+| go.sum | Go 依赖内容校验记录，随源码保留 |
+| main.go | 服务入口、身份和证书、配对、HTTPS 路由、归档读写及校验主流程 |
+| control.go | 已配对设备授权、记录、撤销、地址及流量限制相关操作 |
+| monitor.go | 连接收发字节统计、归档状态和桌面管理端状态通信 |
+| extras.go | 策略和定时维护、备份整理调度、更新发现、重命名与目录操作、视频转码与缓存清理 |
+| stream.go | 上传分段追加与续传写入。查视频转码请看 extras.go |
+| catalog.go | 保存和读取来源目录、时间等归档元数据，合并已有来源与列表 |
+| probe.go | 从文件名、照片 EXIF/TIFF、视频元数据推断拍摄时间，处理旧资料缺失信息 |
+| index_windows.go | 调用 Windows SQLite 构建可用索引，减少反复读取归档元数据 |
+| pages.go | 清单分页、页内容标识和缓存，配合手机 Offline.java 做增量获取 |
+| thumbnail.go | 照片缩略图缓存、解码、缩放和 JPEG 方向处理 |
+| previews.go | 调用 FFmpeg 生成视频封面，以及预览缓存预生成和预热 |
+| trash.go | 原件与元数据配套移入回收站、列出、还原、异常移动修复和到期清理 |
+| checks.go | 副本后台任务、暂停、取消、重启恢复和分页响应 |
+| internal/storage/review.go | 枚举用户备份快照，计算原件和独立对象的 SHA-256 |
+| audit.go | 归档核验入口与逐库检查，配合 release/核验归档.cmd |
+| main_test.go | Go 归档流程测试源码 |
+| catalog_test.go | 拍摄日期、目录元数据相关测试源码 |
+| internal/pool/pool.go | 扩展盘注册、原件位置解析和新文件落盘分配。既有原件保留原位置 |
+| internal/storage/disk.go | Windows 卷、磁盘编号与可用空间识别，备份目标检查、配置读写和文件复制 |
+| internal/storage/manager.go | 备份任务生命周期、定时计划、日志、进度、存储 API、备份对象检查和扩容入口 |
+| internal/storage/snapshot.go | 构建备份快照、采集库信息、保存索引与内容对象 |
+| internal/storage/restore.go | 读取备份版本，按文件或整库恢复到新目录，区别于 NAS 回收站还原 |
+| internal/storage/safety.go | 最新备份匹配、逐文件重新核验、备份只读保护、历史版本整理和撤回 |
+
+## 5. 发布目录 release/
+
+| 文件 | 职责 |
+| --- | --- |
+| release/TaoDrive.apk | 编译签名后的安卓安装包，根目录另提供带版本号的副本 |
+| release/TaoDrive.apk.idsig | APK 增量安装签名辅助数据，普通安装只需 APK，不含签名私钥 |
+| release/00-一键启动服务端.cmd | NAS 用户启动入口。确认两个程序齐全后从脚本所在目录启动管理中心，由管理中心拉起后台服务。 |
+| release/00-一键启动服务端.cmd | 唯一推荐的 NAS 日常启动入口 |
+| release/TaoDesk.exe | Windows 图形管理端，正常启动入口 |
+| release/TaoDrive.exe | 真正处理网络和存储的 Go 服务。已由管理端启动时不要再运行一份 |
+| release/tools/ffmpeg.exe | 64 位视频处理程序，生成视频封面和转码文件。更新时保持 tools 的相对路径 |
+| release/tools/LICENSE、release/tools/README.txt | FFmpeg 许可证、版本、来源和构建信息 |
+| release/ZXing-LICENSE.txt、release/go-qrcode-LICENSE.txt、release/x-image-LICENSE.txt | 三个第三方组件对应的许可文本，打包时保留 |
+| release/使用说明.txt | 手机和 Windows 操作说明、功能限制 |
+| release/升级前先读.txt | 现有库升级、数据保护、清理条件与相册操作说明 |
+| release/存储与备份.txt | 备份盘设置、历史版本、单文件与整库恢复、扩展盘注意事项 |
+| release/核验归档.cmd | 手动调用归档核验的 Windows 脚本 |
+
+## 6. 根目录的其余文件与 QA
+
+| 文件 | 职责 |
+| --- | --- |
+| build.ps1 | 主构建脚本，依次打包签名 APK、编译 C# 管理端、编译 Go 服务端 |
+| build-server.ps1 | 仅编译 Windows 管理端和 Go 服务 |
+| build-apk.ps1 | 仅构建安卓端的快捷脚本 |
+| CheckQR.java | 测试用二维码读取辅助程序，依赖 ZXing |
+| selftest.py | 旧版隔离环境中的服务和通信自测脚本，依赖 build/isolated 等本地目录 |
+| qa/build.gradle、qa/settings.gradle | 测试工程的 Gradle 配置与工程设置，不负责正式 APK 的构建 |
+| qa/run.ps1 | QA 脚本入口 |
+| qa/MediaFlowTest.java | 权限、配对、媒体分类、选择上传、NAS 独有照片、目录排序、缩放和续传相关测试 |
+| qa/speed.py | 本机回环 HTTPS 传输比较脚本，不能反映实际手机到路由器的吞吐 |
+| qa/upgrade_test.py | 最初为 0.3 到 0.4 编写的隔离升级脚本。两个 Python 脚本默认引用旧版 build/v03，需另备基线 |
+| qa/build/reports/problems/problems-report.html | 已存在的 Gradle 问题报告，不能作为本版本测试结论 |
+
+## 7. 构建与交付
+
+Windows x64 环境需 .NET Framework 4.8、Go 1.26.4、JDK 17、Android SDK platform 36、Build Tools 35.0.0。设置 JAVA_HOME，SDK 默认在 %LOCALAPPDATA%\Android\Sdk。
+
+- build.ps1 编译两个安卓变体并用本机既有密钥签名，随后调用 build-windows.ps1。缺少密钥时用 build.ps1 -Unsigned。不要发布遗留旧包。
+- build-android-test.ps1 负责资源和 DEX 编译、不同包名及对齐。signing/original-aligned.apk 为原包名未签名产物，说明见 signing/说明.txt。密钥和口令在发布机 %LOCALAPPDATA%\TaoDrive-sign 内，不得打包。
+- build-windows.ps1 编译管理端、电脑端和服务端。源码包不含视频工具，请从 Windows ZIP 复制 tools 至 release/。
+- package.ps1 在签名和 Windows 构建后使用。向工程上一级写入两个 APK、TaoClient.exe、升级补丁、完整 Windows 包、源码 ZIP 和文档。
+
+## 8. 维护时必须理解的数据边界
+
+- **先保全现有库。** 生产 NAS 上的 TaoUsers、 `TaoVault/`、`TaoBackup.json`、`TaoBackup-state.json`、第二盘 `TaoDriveBackup/` 以及扩展盘 `TaoDrivePool/` 是运行数据。交给 AI 的工程不需要携带任何真实照片、配对令牌、二维码或 identity.pem。操作前保留独立可恢复的副本。升级退出旧程序后只更换程序及工具，保留原目录与配置。
+- **原件、目录、缓存分开。** TaoVault/Archive 下以内容 SHA-256 标识归档，.data 是原件，.json 是关联信息，.part 是未完成的上传。Catalog 保存来源与组织信息，Trash 是 NAS 回收站。启用扩展盘后必须通过 internal/pool 解析原件位置，保留主库 Volumes.json 和所有扩展卷。旧版可能找不到分散的文件，不可直接降级。
+- **备份不是目录复制。** TaoDriveBackup 中 Objects 存内容，Snapshots 存各版本索引。保留数 0 表示全部保留。整理后 Retired 仍占空间，支持撤回整理。只读属性不能抵御有权限的恶意修改。历史恢复会生成 Recovered-日期时间 目录，避免直接覆盖在用库。
+- **绿色仅代表近期检查结果。** 灰色为未确认，蓝色为传输中，黄色为待核验，绿色为近期核验通过，红色为异常，云端标记说明当前授权范围内未匹配到手机原件。释放空间必须重新读取手机原件、NAS 原件和独立备份盘副本核对 SHA-256。任一不可读、版本不匹配或离线都应停止该文件的清理。只有 Android 11 及以上支持的媒体库项目，才请求用户通过系统确认移入手机回收站。不得把缓存状态、重复文件记录、同盘分类或已上传当作双盘备份证明。
+- **要区分手机清理、NAS 删除与备份整理。** 三条路径各有独立作用范围。仍参加 Syncthing 双向同步的手机文件，删除可能经其他软件传播。保留主动确认，禁止自动删除唯一副本。
+- **交付状态。** 0.9.3 已编译打包，按用户要求未进行实机、吞吐、备份恢复或升级验收。历史测试代码和缓存不代表测试通过。后续开发默认维持纯 P2P、兼容现有库，未经用户授权不连接生产 NAS、执行测试或清理资料。

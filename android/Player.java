@@ -1,6 +1,8 @@
 package cn.taodrive;
 
 import android.app.Activity;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import java.io.IOException;
 import android.content.*;
 import android.graphics.*;
@@ -13,7 +15,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** The queue contains only the current filtered view, never media bytes or an oversized Intent. */
-public final class Player extends DriveUi implements SurfaceHolder.Callback {
+public final class Player extends DriveUi implements TextureView.SurfaceTextureListener {
     static final class Clip {
         final String id,name;final long size;
         Clip(String id,String name,long size){this.id=id;this.name=name;this.size=size;}
@@ -57,9 +59,41 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
         topBar.setVisibility(on?View.GONE:View.VISIBLE);
         bottomBar.setVisibility(on?View.GONE:View.VISIBLE);
         getWindow().getDecorView().setSystemUiVisibility(on?View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY:0);
+        if(Build.VERSION.SDK_INT>=30){
+            WindowInsetsController controller=getWindow().getInsetsController();
+            if(controller!=null){
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if(on)controller.hide(WindowInsets.Type.systemBars());else controller.show(WindowInsets.Type.systemBars());
+            }
+        }
         area.post(this::fit);
     }
     public void onBackPressed(){if(immersive)full(false);else super.onBackPressed();}
+    boolean wide(){return getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;}
+    void orientationLabels(){
+        if(orientationKey==null)return;
+        orientationKey.setText(wide()?"竖屏":"横屏");
+        int mode=getRequestedOrientation();
+        lockKey.setText(mode==ActivityInfo.SCREEN_ORIENTATION_USER||mode==ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED?"锁定":"自动");
+        if(tip!=null)tip.setVisibility(wide()?View.GONE:View.VISIBLE);
+    }
+    void rotate(){
+        pages.reset();
+        boolean horizontal=!wide();
+        setRequestedOrientation(horizontal?ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE:ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+        full(horizontal);orientationLabels();
+    }
+    void rotationLock(){
+        int mode=getRequestedOrientation();
+        boolean auto=mode==ActivityInfo.SCREEN_ORIENTATION_USER||mode==ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        setRequestedOrientation(auto?ActivityInfo.SCREEN_ORIENTATION_LOCKED:ActivityInfo.SCREEN_ORIENTATION_USER);
+        orientationLabels();flash(auto?"已锁定当前方向":"跟随系统旋转");
+    }
+    public void onConfigurationChanged(Configuration next){
+        super.onConfigurationChanged(next);
+        if(pages==null)return;
+        pages.reset();orientationLabels();full(immersive);
+    }
     void speedMenu(){
         final float[] choices={.5f,.75f,1f,1.25f,1.5f,2f};
         new android.app.AlertDialog.Builder(this).setTitle("播放速度").setItems(new String[]{"0.5×","0.75×","1×","1.25×","1.5×","2×"},(d,i)->{
@@ -93,19 +127,30 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
             public boolean onDoubleTap(MotionEvent e){jump(e.getX()<area.getWidth()/2f?-10000:10000);return true;}
         });
         area.setOnTouchListener(new View.OnTouchListener(){
-            float x,y,light;int volume,max;boolean vertical,multi;
+            float x,y,light;int volume,max;boolean vertical,multi,horizontal;
+            VelocityTracker speed;
             public boolean onTouch(View v,MotionEvent ev){
+                if(pages.motion!=null)return true;
+                if(ev.getActionMasked()==MotionEvent.ACTION_DOWN){
+                    if(speed!=null)speed.recycle();
+                    speed=VelocityTracker.obtain();
+                }
+                if(speed!=null)speed.addMovement(ev);
                 taps.onTouchEvent(ev);
                 float dx=ev.getX()-x,dy=ev.getY()-y;
                 switch(ev.getActionMasked()){
                     case MotionEvent.ACTION_DOWN:
-                        x=ev.getX();y=ev.getY();vertical=multi=false;light=getWindow().getAttributes().screenBrightness;
+                        x=ev.getX();y=ev.getY();horizontal=vertical=multi=false;light=getWindow().getAttributes().screenBrightness;
                         if(light<0)light=android.provider.Settings.System.getInt(getContentResolver(),"screen_brightness",128)/255f;
                         volume=am.getStreamVolume(3);max=am.getStreamMaxVolume(3);break;
-                    case MotionEvent.ACTION_POINTER_DOWN:multi=true;break;
+                    case MotionEvent.ACTION_POINTER_DOWN:multi=true;pages.reset();break;
                     case MotionEvent.ACTION_MOVE:
                         if(multi)break;
-                        if(Math.abs(dy)>dp(22)&&Math.abs(dy)>1.4f*Math.abs(dx))vertical=true;
+                        if(!vertical&&!horizontal){
+                            if(Math.abs(dx)>dp(10)&&Math.abs(dx)>1.2f*Math.abs(dy))horizontal=true;
+                            else if(Math.abs(dy)>dp(20)&&Math.abs(dy)>1.3f*Math.abs(dx))vertical=true;
+                        }
+                        if(horizontal){pages.drag(dx);break;}
                         if(vertical){
                             float amount=-dy/Math.max(1,v.getHeight())*1.25f;
                             if(x<v.getWidth()/2f){
@@ -119,7 +164,11 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
                         }
                         break;
                     case MotionEvent.ACTION_UP:
-                        if(!multi&&!vertical&&Math.abs(dx)>Math.max(dp(48),v.getWidth()*.12f)&&Math.abs(dx)>1.4f*Math.abs(dy))step(dx<0?1:-1);
+                    case MotionEvent.ACTION_CANCEL:
+                        float velocity=0;
+                        if(speed!=null){speed.computeCurrentVelocity(1000);velocity=speed.getXVelocity();speed.recycle();speed=null;}
+                        if(horizontal&&!multi)pages.release(velocity,ev.getActionMasked()==MotionEvent.ACTION_CANCEL);
+                        horizontal=false;break;
                 }
                 return true;
             }
@@ -130,7 +179,10 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
     Link link;
     SharedPreferences prefs;
     FrameLayout area;
-    SurfaceView screen;
+    TextureView screen;
+    Surface textureSurface;
+    PlayerPages pages;
+    TextView orientationKey,lockKey;
     ImageView poster;
     TextView title,counter,status,play,previous,next,elapsed,end,tip;
     SeekBar seek;
@@ -166,13 +218,14 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
         control(top,"更多",v->{result(true);finish();});
         area=new FrameLayout(this);area.setBackgroundColor(Color.BLACK);
         page.addView(area,params(MATCH,0));weight(area);
-        screen=new SurfaceView(this);screen.getHolder().addCallback(this);
-        area.addView(screen,new FrameLayout.LayoutParams(MATCH,MATCH,Gravity.CENTER));
-        poster=new ImageView(this);poster.setScaleType(ImageView.ScaleType.FIT_CENTER);poster.setAlpha(.47f);
-        area.addView(poster,new FrameLayout.LayoutParams(MATCH,MATCH,Gravity.CENTER));
+        pages=new PlayerPages(this);
+        screen=new TextureView(this);screen.setSurfaceTextureListener(this);
+        pages.center.addView(screen,new FrameLayout.LayoutParams(MATCH,MATCH,Gravity.CENTER));
+        poster=new ImageView(this);poster.setScaleType(ImageView.ScaleType.FIT_CENTER);poster.setBackgroundColor(Color.BLACK);
+        pages.center.addView(poster,new FrameLayout.LayoutParams(MATCH,MATCH,Gravity.CENTER));
         status=txt(null,"正在缓冲…",14,Color.WHITE);status.setGravity(Gravity.CENTER);pad(status,14,10);
         status.setBackground(bg(0xaa172421,12));
-        area.addView(status,new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.CENTER));
+        pages.center.addView(status,new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.CENTER));
         area.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->fit());
         gestures();
         LinearLayout controls=col(page);pad(controls,14,6);
@@ -181,7 +234,13 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
         speedKey=control(extra,"1×",v->speedMenu());weight(speedKey);
         if(video){
             qualityKey=control(extra,"原画",v->qualityMenu());weight(qualityKey);
+            orientationKey=control(extra,"横屏",v->rotate());weight(orientationKey);
+            lockKey=control(extra,"锁定",v->rotationLock());weight(lockKey);
             TextView btn=control(extra,"全屏",v->full(true));weight(btn);
+            for(int k=0;k<extra.getChildCount();k++){
+                TextView key=(TextView)extra.getChildAt(k);key.setTextSize(13);pad(key,1,4);
+                key.setSingleLine();key.setAutoSizeTextTypeUniformWithConfiguration(10,13,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+            }
         }
         tip=txt(controls,"",12,0xffafc4bf);tip.setGravity(Gravity.CENTER);
         LinearLayout line=row(controls);
@@ -204,7 +263,7 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
         previous=control(bar,video?"上一个":"上一首",v->step(-1));weight(previous);
         play=control(bar,"缓冲中",v->togglePlay());weight(play);play.setBackground(touch(0xff14564a,20));
         next=control(bar,video?"下一个":"下一首",v->step(1));weight(next);
-        setContentView(page);labels();
+        setContentView(page);labels();orientationLabels();pages.bind();
     }
     TextView control(LinearLayout p,String s,View.OnClickListener f){
         TextView b=action(p,s,f);b.setTextColor(0xffb2f2df);pad(b,9,8);return b;
@@ -223,7 +282,10 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
     void step(int delta){
         int target=index+delta;
         if(target<0||target>=queue.clips.size()){toast(delta<0?"已经是第一个":"已经是最后一个");return;}
-        remember();index=target;paused=false;position=resumeAt();labels();load();
+        pages.settle(delta);
+    }
+    void switchClip(int delta){
+        remember();index+=delta;paused=false;position=resumeAt();labels();load();
     }
     void fit(){
         if(videoW<=0||videoH<=0||area.getWidth()==0||area.getHeight()==0)return;
@@ -270,12 +332,9 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
         float scale=352f/Math.max(videoW,videoH);
         final long ms=duration;
         try{
-            Bitmap frame=Bitmap.createBitmap(Math.max(1,Math.round(videoW*scale)),Math.max(1,Math.round(videoH*scale)),Bitmap.Config.ARGB_8888);
-            PixelCopy.request(screen,frame,result->{
-                if(result==PixelCopy.SUCCESS&&ticket==generation)VideoCovers.fromPlayback(getApplicationContext(),key,frame,ms);
-                else frame.recycle();
-            },media);
-        }catch(IllegalArgumentException|OutOfMemoryError ignored){}
+            Bitmap frame=screen.getBitmap(Math.max(1,Math.round(videoW*scale)),Math.max(1,Math.round(videoH*scale)));
+            if(frame!=null)media.post(()->VideoCovers.fromPlayback(getApplicationContext(),key,frame,ms));
+        }catch(RuntimeException|OutOfMemoryError ignored){}
     }
     void load(){
         if(!active||!surfaceReady)return;
@@ -286,8 +345,8 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
         final boolean start=!paused;
         videoW=videoH=duration=0;completed=error=dragging=false;
         seek.setEnabled(false);seek.setProgress(0);elapsed.setText(clock(resume));end.setText("–:––");
-        play.setText("缓冲中");message("正在缓冲…");poster.setImageDrawable(null);poster.setVisibility(View.VISIBLE);
-        final Surface surface=screen.getHolder().getSurface();
+        play.setText("缓冲中");message("正在缓冲…");poster.setImageBitmap(item.id.equals(pages.incomingId)?pages.incoming:VideoCovers.rendered.get(key()));poster.setVisibility(View.VISIBLE);
+        final Surface surface=textureSurface;
         media.post(()->{
             if(ticket!=generation)return;
             try{
@@ -344,7 +403,7 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
                             seek.setMax(Math.max(1,d));seek.setEnabled(d>0);seek.setProgress(at);end.setText(clock(d));
                             state(start);
                             if(at>0)tip.setText("从 "+clock(at)+" 继续播放  ·  拖动进度条可回到开头");
-                            ui.postDelayed(()->{if(ticket==generation)poster.setVisibility(View.GONE);},1200);
+                            if(!video)poster.setVisibility(View.GONE);
                         });
                         sample(ticket,p);
                     }catch(Exception e){failed(ticket);}
@@ -388,19 +447,32 @@ public final class Player extends DriveUi implements SurfaceHolder.Callback {
         }catch(Exception ignored){}
     }
     protected void onResume(){super.onResume();active=true;if(surfaceReady)load();}
-    protected void onPause(){active=false;remember();stopStream();super.onPause();}
+    protected void onPause(){active=false;if(pages!=null)pages.reset();remember();stopStream();super.onPause();}
     protected void onSaveInstanceState(Bundle out){
         super.onSaveInstanceState(out);
         if(queue==null)return;
         out.putInt("index",index);out.putInt("position",position);out.putBoolean("paused",paused);
         out.putString("id",clip().id);out.putString("name",clip().name);out.putLong("size",clip().size);
     }
-    public void surfaceCreated(SurfaceHolder h){surfaceReady=true;if(active)load();}
-    public void surfaceChanged(SurfaceHolder h,int format,int w,int height){fit();}
-    public void surfaceDestroyed(SurfaceHolder h){surfaceReady=false;stopStream();}
+    public void onSurfaceTextureAvailable(SurfaceTexture texture,int width,int height){
+        textureSurface=new Surface(texture);surfaceReady=true;if(active)load();
+    }
+    public void onSurfaceTextureSizeChanged(SurfaceTexture texture,int w,int h){fit();}
+    public void onSurfaceTextureUpdated(SurfaceTexture texture){
+        if(ready&&video&&poster.getVisibility()==View.VISIBLE)poster.setVisibility(View.GONE);
+    }
+    public boolean onSurfaceTextureDestroyed(SurfaceTexture texture){
+        surfaceReady=false;stopStream();releaseSurface();return true;
+    }
+    void releaseSurface(){
+        Surface old=textureSurface;textureSurface=null;
+        if(old!=null&&(media==null||!media.post(old::release)))old.release();
+    }
     protected void onDestroy(){
         stopStream();ui.removeCallbacksAndMessages(null);
-        if(screen!=null)screen.getHolder().removeCallback(this);
+        if(pages!=null)pages.close();
+        if(screen!=null)screen.setSurfaceTextureListener(null);
+        releaseSurface();
         if(media!=null)mediaThread.quitSafely();
         if(isFinishing()&&pending==queue)pending=null;
         super.onDestroy();

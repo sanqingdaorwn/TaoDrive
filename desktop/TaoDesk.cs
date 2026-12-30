@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -134,7 +134,7 @@ partial class Desk:Form {
     }
     const string runKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     Desk(bool silent){
-        Text="桃夭云盘 0.9.2  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
+        Text="桃夭云盘 0.9.3  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
         StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
         ClientSize=new Size(890,696);FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
         TextAt(this,"桃夭云盘",26,13,210,43,20,Ink,true);state=TextAt(this,"正在启动…",200,19,170,35,10,Green,true);

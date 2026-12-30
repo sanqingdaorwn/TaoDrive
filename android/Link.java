@@ -97,7 +97,7 @@ class Link {
     if(!(ip instanceof Inet4Address?ip.isSiteLocalAddress():(ip.getAddress()[0]&0xe0)==0x20))throw new IOException("地址不可用");
     HttpsURLConnection u=(HttpsURLConnection)new URL("https://"+h+path).openConnection(Proxy.NO_PROXY);
     u.setSSLSocketFactory(factory);u.setHostnameVerifier(verifier);
-    u.setInstanceFollowRedirects(false);u.setConnectTimeout(2500);u.setReadTimeout(path.startsWith("/thumb?")?15000:path.startsWith("/safety")?600000:180000);
+    u.setInstanceFollowRedirects(false);u.setConnectTimeout(2500);u.setReadTimeout(path.startsWith("/thumb?")?15000:path.startsWith("/safety/job")?12000:path.startsWith("/safety")?600000:180000);
     if(!member.isEmpty()&&path.startsWith("/pair"))u.setRequestProperty("X-Tao-Account",member);
     u.setRequestProperty("Authorization","Bearer "+cfg.getString(path.startsWith("/pair")?"pair":"key"));
     u.setRequestProperty("Accept-Encoding","identity");return u;
@@ -274,7 +274,8 @@ class Link {
  void checkTask(int mask, boolean scheduled)throws Exception {
     Library.check();
     Transfers.guard(prefs,scheduled);
-    if(mask!=Library.mask(prefs)||!current())
+    boolean limited=!scheduled&&prefs.contains("workItems");
+    if(!current()||(limited?(!pin.equals(prefs.getString("workPin",""))||mask!=prefs.getInt("workScope",0)):mask!=Library.mask(prefs)))
         throw new InterruptedException("备份来源已改变");
     if(scheduled&&(!prefs.getBoolean("auto",false)||prefs.getInt("scheduledScope",Groups.CUSTOM_BIT)!=mask))
         throw new InterruptedException("定期任务已更新");
@@ -287,6 +288,11 @@ class Link {
         Library snap=Library.scan(ctx,prefs,mask);
         int missing=snap.missing(mask);
         if(missing!=-1)throw new IOException("请检查"+Groups.TYPES[missing]+"权限或调整备份范围");
+        if(!scheduled&&prefs.contains("workItems")){
+            Set<String> keys=prefs.getStringSet("workItems",Collections.emptySet());
+            snap.docs.removeIf(f->!keys.contains(Transfers.itemKey(f)));
+            if(keys.isEmpty()||snap.docs.size()!=keys.size())throw new IllegalStateException("所选文件或媒体权限已改变，请重新选择");
+        }
         if(snap.docs.isEmpty())return "所选范围暂时没有可上传的文件";
         progress.show("核对 NAS 归档…");
         Set<String> stored=ConcurrentHashMap.newKeySet();

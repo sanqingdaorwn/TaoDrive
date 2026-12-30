@@ -36,6 +36,7 @@ type Item struct {
 	When int64
 }
 type Drive struct {
+	check    replicaJob
 	pages    pages
 	devices  map[string]device
 	port     string
@@ -148,13 +149,22 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !d.auth(w, r) {
 		return
 	}
+	if r.URL.Path == "/safety/job" {
+		d.check.serve(w, r)
+		return
+	}
+	switch r.URL.Path {
+	case "/file", "/stream", "/thumb", "/upload", "/verify", "/safety":
+		heavyRequests.Add(1)
+		defer func() { lastDemand.Store(time.Now().UnixMilli()); heavyRequests.Add(-1) }()
+	}
 	if r.Method == "GET" {
 		switch r.URL.Path {
 		case "/manifest":
 			d.page(w, r)
 			return
 		case "/addresses":
-			send(w, map[string]any{"hosts": addresses(d.port), "version": 9})
+			send(w, map[string]any{"hosts": addresses(d.port), "version": 12})
 			return
 		case "/updates":
 			d.updates(w, r)
@@ -459,6 +469,7 @@ func main() {
 			d.upload.Unlock()
 		}
 	})
+	d.initCheck(d.storage)
 	d.users = newAccounts(d, hash(k.Certificate[0]), local)
 	check(d.users.invite("owner"))
 	log.Print("TaoDrive P2P / TCP " + d.port + ". Open TaoVault/Pair.html within 10 minutes. Keep running.")

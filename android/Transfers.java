@@ -33,13 +33,27 @@ public final class Transfers extends Service {
     }
     static void resetSpace(){
         queue=Collections.emptyList();uploading.clear();finished.clear();line="";
-        if(!SafetyService.busy())SafetyService.current=null;
+    }
+    static String itemKey(Library.Doc d){
+        return d.uri+"|"+d.size+"|"+d.modified+"|"+d.generation+"|"+d.name;
+    }
+    static void selected(Main a,List<Library.Doc> items){
+        if(running||a.link==null||items.isEmpty())return;
+        int mask=0;Set<String> keys=new HashSet<>();
+        for(Library.Doc f:items){mask|=1<<f.group;keys.add(itemKey(f));}
+        a.prefs.edit().putStringSet("workItems",keys).putString("workPin",a.link.pin)
+            .putInt("workScope",mask).putString("manual","running").apply();
+        launch(a);
     }
     static void begin(Main a){
         if(running)return;
         SharedPreferences p=a.prefs;
         if(Library.mask(p)==0){a.toast("请先选择备份范围");return;}
-        p.edit().putString("manual","running").putInt("workScope",Library.mask(p)).apply();
+        p.edit().remove("workItems").remove("workPin").putString("manual","running").putInt("workScope",Library.mask(p)).apply();
+        launch(a);
+    }
+    static void launch(Main a){
+        SharedPreferences p=a.prefs;
         try{
             if(Build.VERSION.SDK_INT>=33&&!Library.granted(a,android.Manifest.permission.POST_NOTIFICATIONS))
                 a.requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},82);
@@ -71,7 +85,7 @@ public final class Transfers extends Service {
                             line=s;long now=SystemClock.elapsedRealtime();
                             if(now-last>900){last=now;nm.notify(171,notification(s));}
                         });
-                        if(p.getString("manual","").equals("running"))p.edit().putString("manual","done").apply();
+                        if(p.getString("manual","").equals("running"))p.edit().putString("manual","done").remove("workItems").remove("workPin").apply();
                         break;
                     }catch(java.io.IOException e){
                         if(pass==2)throw e;
@@ -97,7 +111,10 @@ public final class Transfers extends Service {
             a.action(row,"暂停",v->p.edit().putString("manual","paused").apply());
             a.action(row,"取消",v->p.edit().putString("manual","cancel").apply());
         }else if(!a.busy&&Arrays.asList("paused","running").contains(p.getString("manual",""))){
-            a.action(row,"继续 / 重试",v->{if(p.getInt("workScope",0)==Library.mask(p))begin(a);else a.toast("范围已变化，请重新发起同步");});
+            a.action(row,"继续 / 重试",v->{if(p.contains("workItems")){
+                if(a.link==null||!a.link.pin.equals(p.getString("workPin",""))){a.toast("配对已变化，请重新选择文件");return;}
+                p.edit().putString("manual","running").apply();launch(a);
+            }else if(p.getInt("workScope",0)==Library.mask(p))begin(a);else a.toast("范围已变化，请重新发起同步");});
         }
         a.action(row,"任务队列",v->manage(a));
         a.action(row,"排序",v->new AlertDialog.Builder(a).setTitle("下次同步顺序").setItems(new String[]{"最新优先","小文件优先","大文件优先"},(d,i)->p.edit().putInt("order",i).apply()).show());
@@ -105,8 +122,9 @@ public final class Transfers extends Service {
     static void manage(Main a){
         List<Library.Doc> files=new ArrayList<>();List<String> labels=new ArrayList<>();
         List<Library.Doc> all=!running&&a.lib!=null?a.lib.docs:queue;
+        Set<String> only=a.prefs.getStringSet("workItems",null);
         for(Library.Doc f:all){
-            String uri=f.uri.toString();if(!Groups.selected(Library.mask(a.prefs),f.group)||finished.contains(uri))continue;
+            String uri=f.uri.toString();if((only!=null?!only.contains(itemKey(f)):!Groups.selected(Library.mask(a.prefs),f.group))||finished.contains(uri))continue;
             String state=rule(a.prefs,uri);
             labels.add((state.equals("hold")?"已暂停":state.equals("cancel")?"已取消":uploading.contains(uri)?"处理中":"待处理")+" · "+f.name);
             files.add(f);
@@ -118,7 +136,7 @@ public final class Transfers extends Service {
                 SharedPreferences.Editor ed=a.prefs.edit();
                 if(k==3)ed.putString("priority",uri);
                 ed.putString("job:"+uri,k==0?"hold":k==2?"cancel":"").apply();
-                if(k==1&&!running&&!a.busy)a.sync();else a.toast("已保存，正传输的内容将在下一检查点调整");
+                if(k==1&&!running&&!a.busy&&only==null)a.sync();else a.toast("已保存，正传输的内容将在下一检查点调整");
             }).show();
         }).show();
     }

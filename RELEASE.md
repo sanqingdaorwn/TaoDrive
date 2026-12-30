@@ -1,15 +1,15 @@
-# 桃夭云盘 0.9.2 · Windows 服务端修复
+# 桃夭云盘 0.9.3 · NAS 后台副本检查
 
-修复管理与维护页面的集合类型转换异常，区分在库异常、回收站和历史副本提醒。只更新服务端，客户端沿用 0.9.1，附件保留真实版本号。
+手机发起检查，NAS 后台处理并保存进度。改善视频横屏、滑动切换与手机相册网格。
 
 ## 下载
 
-- `TaoDrive-Windows-0.9.2.zip` 用于Windows NAS 服务端安装。
-- `TaoDrive-patch-0.9.2.zip` 用于更新已有服务端。
-- `TaoDrive-0.9.1.apk` 用于Android 原包名渠道安装。
-- `TaoDrive-0.9.1-preview.apk` 用于独立预览渠道安装。
-- `TaoClient-0.9.1.exe` 用于普通 Windows 电脑访问云盘。
-- `TaoDrive-source-0.9.2.zip` 用于查看或继续开发本版工程。
+- `TaoDrive-Windows-0.9.3.zip` 用于Windows NAS 服务端安装。
+- `TaoDrive-patch-0.9.3.zip` 用于更新已有服务端。
+- `TaoDrive-0.9.3.apk` 用于Android 原包名渠道安装。
+- `TaoDrive-0.9.3-preview.apk` 用于独立预览渠道安装。
+- `TaoClient-0.9.3.exe` 用于普通 Windows 电脑访问云盘。
+- `TaoDrive-source-0.9.3.zip` 用于查看或继续开发本版工程。
 
 ## 安装与升级
 

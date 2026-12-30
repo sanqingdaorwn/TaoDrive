@@ -51,7 +51,7 @@ final class Library {
     static final class Doc {
         final Uri uri;
         final String name,album;
-        String folder="";long captured=0;
+        String folder="";long captured=0,duration=0;
         final int group;
         final long size,modified,generation;
         Doc(Uri u,String n,long len,int g,String a,long m,long version) {
@@ -128,6 +128,7 @@ final class Library {
         List<String> cols=new ArrayList<>(Arrays.asList("_id","_display_name","_size","date_modified",
                 sdk>=29?"relative_path":"_data"));
         if(sdk>=30)cols.add("generation_modified");
+        if(type==VIDEO)cols.add("duration");
         if(type==PHOTO||type==VIDEO)cols.add("datetaken");
         String where="_size>0"+(sdk>=29?" AND is_pending=0":"")+(sdk>=30?" AND is_trashed=0":"");
         try(Cursor x=c.getContentResolver().query(base,cols.toArray(new String[0]),where,null,"date_modified DESC")){
@@ -145,6 +146,7 @@ final class Library {
                         classify(type,path,name),album.isEmpty()?"未分类":album,x.getLong(3)*1000,
                         sdk>=30?x.getLong(5):0);
                 item.folder=path;
+                if(type==VIDEO)item.duration=x.getLong(cols.size()-2);
                 if(type==PHOTO||type==VIDEO)item.captured=x.getLong(cols.size()-1);
                 rows.add(item);
             }

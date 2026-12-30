@@ -15,17 +15,16 @@ final class Safety {
     final Main a;
     final Map<String,String> state=new ConcurrentHashMap<>(),local=new ConcurrentHashMap<>();
     final Map<String,Integer> copies=new ConcurrentHashMap<>();
-    final ArrayList<Library.Doc> candidates=new ArrayList<>();
-    long bytes;
-    String report="先检查主盘、备份盘和本机原件";
+    final Map<String,Long> checkedAt=new ConcurrentHashMap<>();
+    final ReplicaClient client=new ReplicaClient();
+    String report="由 NAS 后台检查，手机可随时离开";
     Safety(Main m){a=m;}
-    void reset(){if(!SafetyService.busy())SafetyService.current=null;consumed=SafetyService.current;state.clear();local.clear();copies.clear();candidates.clear();bytes=0;report="请重新检查";}
+    void reset(){local.clear();copies.clear();}
     void index(Link nas,Library lib){
         if(nas==null)return;
-        Map<String,String> map=new HashMap<>(),known=new HashMap<>();
+        Map<String,String> known=new HashMap<>();
         Map<String,Integer> count=new HashMap<>();
-        try(Offline db=new Offline(nas);ArchiveIndex idx=new ArchiveIndex(a,nas.pin)){
-            db.statuses(map);
+        try(ArchiveIndex idx=new ArchiveIndex(a,nas.pin)){
             for(Library.Doc f:lib.docs){
                 if(Thread.currentThread().isInterrupted())return;
                 String id=idx.known(f);
@@ -33,24 +32,30 @@ final class Safety {
             }
         }catch(Exception ignored){return;}
         if(a.link==nas){
-            local.clear();local.putAll(known);copies.clear();copies.putAll(count);state.putAll(map);
+            local.clear();local.putAll(known);copies.clear();copies.putAll(count);
         }
+    }
+    String recent(String id){
+        if(id==null)return null;
+        long age=System.currentTimeMillis()-checkedAt.getOrDefault(id,0L);
+        return age>=0&&age<ReplicaClient.DAY?state.get(id):null;
     }
     String code(Main.Cloud f,Library.Doc d){
         String id=f==null?local.get(d.uri.toString()):f.id;
         if(d!=null&&Transfers.uploading.contains(d.uri.toString()))return "上传中";
         if(id==null)return "本机待核对";
-        String s=state.get(id);
+        String s=recent(id);
         if("error".equals(s)||"absent".equals(s))return "异常";
         if(f==null&&!a.liveIds.contains(id))return "本机";
-        String label="safe".equals(s)?"双份已验":"待备份核验";
+        String label="safe".equals(s)?"双份已验":"single".equals(s)?"仅主盘":"unavailable".equals(s)?"备份待确认":"待核验";
         return (f!=null&&!copies.containsKey(id)?"☁ ":"")+label;
     }
     void badge(TextView view,Main.Cloud f,Library.Doc doc,boolean grid){
         if(a.selecting||a.inTrash){view.setVisibility(View.GONE);return;}
         String code=code(f,doc);int color=code.endsWith("双份已验")?0xff13805b:code.equals("异常")?0xffbd3935:
-            code.equals("上传中")?0xff227cc3:code.contains("待备份")?0xffad6708:0xff607477;
-        view.setText(grid?code:code.startsWith("☁")?"☁":code.equals("异常")?"!":"●");
+            code.equals("上传中")?0xff227cc3:code.contains("待核验")||code.contains("仅主盘")?0xffad6708:0xff607477;
+        String compact=code.endsWith("双份已验")?"双份":code.endsWith("仅主盘")?"单份":code.contains("待确认")?"离线":code.contains("待核验")?"待验":code.contains("本机")?"本机":code;
+        view.setText(grid?(a.columns()>=4?compact:code):code.startsWith("☁")?"☁":code.equals("异常")?"!":"●");
         view.setContentDescription(code);view.setTextColor(android.graphics.Color.WHITE);view.setBackground(a.bg(color,6));view.setVisibility(View.VISIBLE);
     }
     void panel(LinearLayout parent){
@@ -59,67 +64,116 @@ final class Safety {
         a.bold(box,owner?"文件安全 · 智能释放空间":"个人库 · 副本检查",16,DriveUi.INK);a.gap(box,6);
         line=a.txt(box,report,13,DriveUi.MUTED);if(a.busy)a.report=a.txt(box,a.status,12,DriveUi.GREEN);a.gap(box,4);
         LinearLayout line=a.row(box);
-        a.weight(a.action(line,SafetyService.busy()?"暂停检查":"检查副本",v->inspect()));
+        button=a.action(line,caption(),v->inspect());a.weight(button);
         if(owner)a.weight(a.action(line,"释放空间",v->choose()));
         a.action(line,"说明",v->new AlertDialog.Builder(a).setTitle("文件安全状态")
-            .setMessage("灰色 · 本机未确认归档\n蓝色 · 正在上传\n黄色 · NAS 有记录，双份尚未核验\n绿色 · 最近 24 小时内双份校验通过\n红色 · 文件异常\n☁ · 没有匹配到可访问的手机原件\n\n状态是上次检查的记录。"+(owner?"释放前必须联网复查三份内容，只能经系统确认移入手机回收站。":"个人库可在 NAS 管理中心手动独立备份，手机端不支持清理原件。")).setPositiveButton("知道了",null).show());
+            .setMessage("灰色 · 本机未确认归档\n蓝色 · 正在上传\n黄色 · 仅主盘或尚未核验\n备份待确认 · 备份盘或索引不可读\n绿色 · 最近 24 小时内双份校验通过\n红色 · 文件异常\n☁ · 没有匹配到可访问的手机原件\n\n状态是上次检查的记录。"+(owner?"释放前必须联网复查三份内容，只能经系统确认移入手机回收站。":"个人库可在 NAS 管理中心手动独立备份，手机端不支持清理原件。")).setPositiveButton("知道了",null).show());
     }
     static JSONObject check(Link nas,List<String> ids,boolean fresh)throws Exception{
         return new JSONObject(new String(nas.request("/safety"+(fresh?"?fresh=1":""),new JSONArray(ids).toString().getBytes("UTF-8"),0,0),"UTF-8"));
     }
-    TextView line;
-    SafetyService.Run consumed;
-    final Runnable poll=()->watch();
-    void watch(){
+    TextView line,button;
+    JSONObject job;
+    boolean fetching,cacheLoaded,openWhenReady;
+    String queued,expected;
+    final Runnable poll=this::watch;
+    String status(){return job==null?"":job.optString("Status");}
+    String caption(){return "running".equals(status())?"管理检查":"paused".equals(status())?"继续检查":"检查副本";}
+    void watch(){sync(null,"");}
+    void sync(String op,String run){
         a.ui.removeCallbacks(poll);
-        if(!a.live()||!a.visible||a.link==null)return;
-        SafetyService.Run r=SafetyService.current;
-        if(r!=null&&r.pin.equals(a.link.pin)&&r!=consumed){
-            if(r.running){
-                report=r.line;
-                if(line!=null)line.setText(report);
-                a.ui.postDelayed(poll,800);
-                return;
+        if(!a.live()||a.link==null||a.registering||client.io.isShutdown()||(!a.visible&&op==null))return;
+        if(fetching){if(op!=null){queued=op;expected=run;}return;}
+        final Link nas=a.link;
+        fetching=true;
+        if(op!=null&&line!=null)line.setText("正在通知 NAS…");
+        boolean read=!cacheLoaded;
+        client.io.execute(()->{
+            if(read){
+                Map<String,String> old=new HashMap<>();Map<String,Long> stamps=new HashMap<>();
+                try(Offline db=new Offline(nas)){
+                    ReplicaClient.readCache(db,old,stamps);
+                    a.ui.post(()->{if(a.live()&&a.link==nas){cacheLoaded=true;state.putAll(old);checkedAt.putAll(stamps);a.refreshBadges();}});
+                }catch(Exception ignored){}
             }
-            consumed=r;
-            candidates.clear();bytes=0;
-            report=r.line;
-            if(r.complete&&System.currentTimeMillis()-r.start<86400000L){
-                state.clear();state.putAll(r.results);local.clear();local.putAll(r.known);
-                copies.clear();copies.putAll(r.counts);
-                candidates.addAll(r.ready);bytes=r.bytes;
+            try{
+                ReplicaClient.Page page=ReplicaClient.fetch(nas,op,run);
+                a.ui.post(()->finish(nas,page,null));
+            }catch(Exception e){
+                String why=String.valueOf(e.getMessage());
+                String message=why.contains("HTTP 404")||why.contains("HTTP 400")||why.contains("HTTP 405")?
+                    "请先升级 NAS 服务端到 0.9.3":"暂时无法获取 NAS 进度，稍后自动重连";
+                a.ui.post(()->finish(nas,null,message));
             }
-            a.render(true);
-        }else if((r==null||!r.pin.equals(a.link.pin))&&SafetyService.unfinished(a,a.link.pin)>0){
-            report=SafetyService.progress(a).getString(a.link.pin+".note","上次检查中断，点「检查副本」继续");
-            if(line!=null)line.setText(report);
+        });
+    }
+    void finish(Link nas,ReplicaClient.Page p,String msg){
+        fetching=false;
+        if(!a.live()||a.link!=nas)return;
+        long delay=30000;
+        if(msg!=null){report=msg;delay=15000;}
+        else if(!p.warning.isEmpty()){a.toast(p.warning);delay=200;}
+        else{
+            job=p.summary;
+            if(p.reset){state.clear();checkedAt.clear();}
+            state.putAll(p.states);checkedAt.putAll(p.times);
+            if(p.reset||!p.states.isEmpty())a.refreshBadges();
+            report=ReplicaClient.describe(job);
+            if(p.more){report+="\n正在更新标识 "+job.optInt("Next")+" / "+job.optInt("Done");delay=60;}
+            else if("running".equals(status()))delay=a.page==0?3000:6000;
         }
+        if(line!=null)line.setText(report);
+        if(button!=null)button.setText(caption());
+        if(openWhenReady){
+            openWhenReady=false;
+            if(a.visible&&job!=null&&msg==null)inspect();
+            else if(msg!=null&&a.visible)a.toast(msg);
+        }
+        if(queued!=null){String q=queued;queued=null;sync(q,expected);}
+        else if(a.visible&&!a.registering)a.ui.postDelayed(poll,delay);
     }
     void inspect(){
-        SafetyService.Run r=SafetyService.current;
-        if(r!=null&&r.running){
-            if(a.link==null||!r.pin.equals(a.link.pin)){a.toast("其他空间正在检查副本");return;}
-            r.cancelled=true;
-            a.toast("将在本次读取结束后暂停");return;
+        if(a.link==null)return;
+        if(job==null){openWhenReady=true;watch();if(line!=null)line.setText("正在获取 NAS 检查状态…");return;}
+        String run=job.optString("Run");
+        boolean running="running".equals(status()),paused="paused".equals(status()),failed="failed".equals(status());
+        AlertDialog.Builder b=new AlertDialog.Builder(a).setTitle("NAS 副本检查")
+            .setMessage(report+"\n\n只读检查当前用户的归档与最新备份，跳过回收站。可关闭手机，传输和播放优先。增量检查复用 24 小时内未变动的结果，全量检查重新读取所有文件。")
+            .setNegativeButton("关闭",null);
+        if(running||paused){
+            b.setPositiveButton(running?"暂停":"继续",(d,i)->sync(running?"pause":"resume",run))
+             .setNeutralButton("取消任务",(d,i)->new AlertDialog.Builder(a).setTitle("取消这次检查？")
+             .setMessage("已检查的记录保留，照片和备份都不会改变。").setNegativeButton("返回",null)
+             .setPositiveButton("取消任务",(x,y)->sync("cancel",run)).show());
+        }else{
+            b.setPositiveButton(failed?"重试":"增量检查",(d,i)->sync(failed?"resume":"start",run))
+             .setNeutralButton("全量检查",(d,i)->sync("full",run));
         }
-        if(a.busy||Transfers.running||!a.online||a.lib==null){a.toast("请等待扫描完成并连接 NAS");return;}
-        boolean resume=SafetyService.unfinished(a,a.link.pin)>0;
-        AlertDialog.Builder dialog=new AlertDialog.Builder(a).setTitle(resume?"继续未完成的检查？":"核对文件安全状态？")
-          .setMessage((a.link.member.isEmpty()?"检查已授权的手机媒体、NAS 原件及独立备份，可在后台运行。":"个人库可在 NAS 管理中心手动独立备份。手机端仅检查副本，不支持清理原件。")+"只传输文件摘要，不删除原件。"
-             +(resume?"继续时沿用这次检查中已完成的记录，释放前仍会重新核验。":""))
-          .setNegativeButton("取消",null).setPositiveButton(resume?"继续检查":"开始检查",(d,w)->run(resume));
-        if(resume)dialog.setNeutralButton("从头检查",(d,w)->run(false));
-        dialog.show();
+        b.show();
     }
-    void run(boolean resume){
-        candidates.clear();bytes=0;state.clear();report="正在检查…";
-        SafetyService.begin(a,resume);
+    // Name and length can only suggest a candidate. The hash gate below is mandatory.
+    Map<String,String> matches(){
+        Map<String,String> names=new HashMap<>(),result=new HashMap<>();
+        for(Main.Cloud f:a.cloud){
+            String key=f.name+"\n"+f.size;
+            names.put(key,names.containsKey(key)?"":f.id);
+        }
+        if(a.lib!=null)for(Library.Doc f:a.lib.docs){
+            if(f.type()==Groups.FOLDER)continue;
+            String uri=f.uri.toString(),id=local.get(uri);
+            if(id==null)id=names.get(f.name+"\n"+f.size);
+            if(id!=null&&a.liveIds.contains(id)&&"safe".equals(recent(id)))result.put(uri,id);
+        }
+        return result;
     }
     void choose(){
         if(a.link==null||!a.link.member.isEmpty()){a.toast("当前空间不能释放手机原件");return;}
         if(Build.VERSION.SDK_INT<30){a.toast("需 Android 11 或以上才能使用系统回收站");return;}
-        if(SafetyService.busy()||a.busy||!a.online||candidates.isEmpty()){a.toast("请先联网检查副本，只有双份通过的文件可选");return;}
-        ArrayList<Library.Doc> files=new ArrayList<>(candidates);
+        if(a.busy||!a.online||a.lib==null){a.toast("请先连接 NAS，等待手机媒体读取完成");return;}
+        Map<String,String> hints=matches();
+        ArrayList<Library.Doc> files=new ArrayList<>();
+        for(Library.Doc f:a.lib.docs)if(hints.containsKey(f.uri.toString()))files.add(f);
+        if(files.isEmpty()){a.toast("没有与双份已验记录匹配的可访问手机原件");return;}
         String[] names=new String[files.size()];boolean[] checked=new boolean[names.length];
         for(int i=0;i<names.length;i++)names[i]=files.get(i).name+"  ·  "+Main.size(files.get(i).size);
         AlertDialog dlg=new AlertDialog.Builder(a).setTitle("选择要从手机移走的文件").setMultiChoiceItems(names,checked,(d,i,on)->checked[i]=on)
@@ -132,8 +186,8 @@ final class Safety {
         });
     }
     void recheck(List<Library.Doc> files){
-        if(SafetyService.busy()||a.link==null||!a.link.member.isEmpty()){a.toast("当前不能释放手机原件");return;}
-        Link nas=a.link;Map<String,String> known=new HashMap<>(local);
+        if(a.link==null||!a.link.member.isEmpty()){a.toast("当前不能释放手机原件");return;}
+        Link nas=a.link;Map<String,String> known=matches();
         a.perform("重新校验手机及两盘原件…",()->{
             LinkedHashSet<Uri> uris=new LinkedHashSet<>();int i=0;
             while(i<files.size()){
