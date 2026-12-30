@@ -1,15 +1,15 @@
-# 桃夭云盘 0.9.11 · 按目录下载与 Windows 客户端续传
+# 桃夭云盘 0.9.12 · 异常备份盘的单次手动备份
 
-0.9.11 批量下载可保留来源目录，传输页可单独重试未完成项。同名文件自动编号，多来源只下载一份。Windows 客户端增加断点续传、速度、按媒体时间与大小排序、高清缩放与前后切图。保留备份盘选择和故障保护。
+0.9.12 备份盘离线、盘符变更、换卷分开提示。服务器管理中心可在备份盘有风险时确认只尝试一次备份。逐个核对目标文件，遇错停止，保留原件和自动保护。
 
 ## 下载
 
-- `TaoDrive-Windows-0.9.11.zip` 用于Windows NAS 服务端安装。
-- `TaoDrive-patch-0.9.11.zip` 用于更新已有服务端。
-- `TaoDrive-0.9.11.apk` 用于Android 原包名渠道安装。
-- `TaoDrive-0.9.11-preview.apk` 用于独立预览渠道安装。
-- `TaoClient-0.9.11.exe` 用于普通 Windows 电脑访问云盘。
-- `TaoDrive-source-0.9.11.zip` 用于查看或继续开发本版工程。
+- `TaoDrive-Windows-0.9.12.zip` 用于Windows NAS 服务端安装。
+- `TaoDrive-patch-0.9.12.zip` 用于更新已有服务端。
+- `TaoDrive-0.9.12.apk` 用于Android 原包名渠道安装。
+- `TaoDrive-0.9.12-preview.apk` 用于独立预览渠道安装。
+- `TaoClient-0.9.12.exe` 用于普通 Windows 电脑访问云盘。
+- `TaoDrive-source-0.9.12.zip` 用于查看或继续开发本版工程。
 
 ## 安装与升级
 

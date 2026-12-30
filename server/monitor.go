@@ -110,6 +110,15 @@ func (d *Drive) begin(server *http.Server) {
 				log.Print("撤销设备结果 ", d.revoke(strings.TrimSpace(cmd[5:])))
 				continue
 			}
+			if strings.HasPrefix(cmd, "backup-once ") {
+				args := strings.Fields(cmd)
+				if len(args) == 3 && !m.busy.Load() {
+					if err := d.storage.ManualRisk(args[1], args[2]); err != nil {
+						log.Print(err)
+					}
+				}
+				continue
+			}
 			if strings.HasPrefix(cmd, "expand ") {
 				log.Print("扩展盘结果 ", d.storage.Expand(strings.TrimSpace(cmd[7:])))
 				continue

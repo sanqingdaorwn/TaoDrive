@@ -177,7 +177,7 @@ func (s snapshot) pack() ([]byte, error) {
 	}
 	return buf.Bytes(), nil
 }
-func (m *Manager) backup(c config, all []volume) error {
+func (m *Manager) backup(c config, all []volume, guard copyGuard) error {
 	v, repo, e := dest(c, all)
 	if e != nil {
 		return e
@@ -198,9 +198,9 @@ func (m *Manager) backup(c config, all []volume) error {
 	if sum(s.meta["identity.pem"])[:16] != c.Vault {
 		return fmt.Errorf("归档身份已变化，请停止操作并核对原库")
 	}
-	return m.saveSnapshot(s, v, objects, versions, vault, m)
+	return m.saveSnapshot(s, v, objects, versions, vault, guard)
 }
-func (m *Manager) saveSnapshot(s snapshot, v volume, objects, versions, baseDir string, guard *Manager) error {
+func (m *Manager) saveSnapshot(s snapshot, v volume, objects, versions, baseDir string, guard copyGuard) error {
 	b, e := s.pack()
 	if e != nil {
 		return e
@@ -228,7 +228,8 @@ func (m *Manager) saveSnapshot(s snapshot, v volume, objects, versions, baseDir 
 		if err != nil {
 			return err
 		}
-		if f.Size() != m.Size || (baseDir != vault && !matches(join(objects, id+".data"), id)) {
+		_, risk := guard.(riskRun)
+		if f.Size() != m.Size || ((baseDir != vault || risk) && !matches(join(objects, id+".data"), id)) {
 			return fmt.Errorf("备份文件校验异常，已停止以保护旧副本 %s", id)
 		}
 	}
@@ -241,6 +242,15 @@ func (m *Manager) saveSnapshot(s snapshot, v volume, objects, versions, baseDir 
 	for i, id := range todo {
 		if e = m.copyData(pool.Path(join(baseDir, s.base(id)+".data")), join(objects, id+".data"), id, guard); e != nil {
 			return e
+		}
+		if _, risk := guard.(riskRun); risk {
+			path := join(objects, id+".data")
+			if !matches(path, id) {
+				return fmt.Errorf("备份盘写后重读不符，未生成新版本，原件保留")
+			}
+			if e = os.Chmod(path, 0400); e != nil {
+				return e
+			}
 		}
 		m.finishedFile()
 		n += s.items[id].Size

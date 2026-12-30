@@ -16,7 +16,7 @@ try {
         }
         $env:TAO_SIGN=(Get-Content -LiteralPath "$keys\password" -Raw).Trim()
         $signer="$env:LOCALAPPDATA\Android\Sdk\build-tools\35.0.0\lib\apksigner.jar"
-        foreach($item in @(@{input="original";file="TaoDrive.apk"},@{input="test";file="TaoDrive-0.9.11-preview.apk"})) {
+        foreach($item in @(@{input="original";file="TaoDrive.apk"},@{input="test";file="TaoDrive-0.9.12-preview.apk"})) {
             & java -jar $signer sign --ks "$keys\release.p12" --ks-pass env:TAO_SIGN --out "release\$($item.file)" "$stage\$($item.input)-aligned.apk"
             if ($LASTEXITCODE) { throw "APK signing failed" }
         }

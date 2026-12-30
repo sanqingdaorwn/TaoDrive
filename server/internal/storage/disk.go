@@ -216,7 +216,7 @@ func atomic(path string, r io.Reader, id string, replace bool) error {
 	}
 	return syscall.MoveFile(from, to)
 }
-func (m *Manager) copyData(src, dst, id string, guard ...*Manager) error {
+func (m *Manager) copyData(src, dst, id string, guard ...copyGuard) error {
 	if _, e := regular(src); e != nil {
 		return e
 	}
@@ -237,7 +237,7 @@ func (m *Manager) copyData(src, dst, id string, guard ...*Manager) error {
 
 type backupStream struct {
 	f     *os.File
-	guard *Manager
+	guard copyGuard
 }
 
 func (b backupStream) Read(data []byte) (int, error) {

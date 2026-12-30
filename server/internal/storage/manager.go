@@ -175,13 +175,16 @@ func (m *Manager) launch(q command) {
 	if q.Action == "auto" {
 		kind = "自动备份"
 	}
+	if q.Action == "manual-risk" {
+		kind = "风险盘单次备份"
+	}
 	if q.Action == "restore" {
 		kind = "恢复副本"
 	}
 	m.stats = task{Running: true, Kind: kind, Stage: "正在核对磁盘与原件", Started: time.Now().UnixMilli()}
 	go func() {
 		err := m.run(c, q)
-		if err == nil && q.Action != "restore" {
+		if err == nil && q.Action != "restore" && q.Action != "manual-risk" {
 			if e := m.Protect(); e != nil {
 				m.note("备份已写入，但只读保护设置失败")
 			}
@@ -200,6 +203,9 @@ func (m *Manager) launch(q command) {
 			m.log.Last = now
 			m.log.LastCount = s.Count
 			s.Note = fmt.Sprintf("共 %d 个，新增 %d 个 · %s", s.Count, s.Done, s.Note)
+			if q.Action == "manual-risk" {
+				s.Note += " · 风险盘单次写入，不能据此清理原件"
+			}
 		}
 		if q.Action != "restore" && (q.Action == "auto" || m.settings.Hours != 24) {
 			m.reschedule()
@@ -230,11 +236,18 @@ func (m *Manager) run(c config, q command) error {
 	if e != nil {
 		return e
 	}
+	if q.Action == "manual-risk" {
+		guard := riskRun{m, c}
+		if e := guard.backupPermit(); e != nil {
+			return e
+		}
+		return m.backup(c, all, guard)
+	}
 	if q.Action != "restore" {
 		if h := m.Health(); h.At == 0 || h.Hold {
 			return fmt.Errorf("备份盘故障或正在检测，请更换或核对硬盘")
 		}
-		return m.backup(c, all)
+		return m.backup(c, all, m)
 	}
 	versions, objects, e := repoPaths(c, all)
 	if e != nil {
@@ -523,4 +536,48 @@ func (m *Manager) ReserveUpdate() bool {
 		return false
 	}
 	return true
+}
+
+// Only a live local desk confirmation can select this guard. HTTP actions,
+// scheduled jobs, repairs, rotation and cleanup never use it.
+type copyGuard interface{ backupPermit() error }
+type riskRun struct {
+	m *Manager
+	c config
+}
+
+func (r riskRun) backupPermit() error {
+	h := r.m.Health()
+	r.m.Lock()
+	same := r.c == r.m.settings
+	r.m.Unlock()
+	if !same || h.At == 0 || h.TargetOffline || h.MainRisk || h.Main == "主盘不可识别" || time.Since(time.UnixMilli(h.At)) > 12*time.Minute || time.Since(time.UnixMilli(h.At)) < 0 || (h.Hold && !h.TargetRisk) {
+		return fmt.Errorf("磁盘已变化或原库不可用，已停止单次备份")
+	}
+	return nil
+}
+func (m *Manager) ManualRisk(letter, serial string) error {
+	m.ops.Lock()
+	defer m.ops.Unlock()
+	m.Lock()
+	c := m.settings
+	active := m.stats.Running || m.checkingObjects
+	m.Unlock()
+	if active || letter == "" || serial == "" || c.Serial != serial || c.Letter != letter {
+		return fmt.Errorf("当前盘或任务有变化，请重新确认")
+	}
+	h := m.Health()
+	if !h.TargetRisk || h.TargetOffline || h.MainRisk {
+		return fmt.Errorf("磁盘状态有变化，请刷新后重新确认")
+	}
+	if e := (riskRun{m, c}).backupPermit(); e != nil {
+		return e
+	}
+	m.Lock()
+	defer m.Unlock()
+	if m.stats.Running || c != m.settings {
+		return fmt.Errorf("已有任务或配置已改变")
+	}
+	m.launch(command{Action: "manual-risk"})
+	return nil
 }

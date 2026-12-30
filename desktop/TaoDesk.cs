@@ -75,6 +75,21 @@ partial class Desk:Form {
         try{if(server!=null&&!server.HasExited)server.StandardInput.WriteLine(command);else Log("服务未运行");}
         catch(Exception ex){Log(ex.Message);}
     }
+    void BackupClick(){
+        if(working||latest==null){MessageBox.Show("请等待当前任务结束或状态刷新。");return;}
+        var health=Map(latest,"DiskHealth");
+        var storage=Map(latest,"Storage");
+        var dest=Map(storage,"Target");
+        if(S(health,"Hold")!="True"){Send("backup");return;}
+        string drive=S(dest,"Letter"),serial=S(dest,"Serial");
+        if(S(health,"TargetRisk")!="True"||S(health,"TargetOffline")=="True"||S(health,"MainRisk")=="True"||
+           drive.Length!=1||serial.Length!=8||drive!=S(storage,"Letter")||serial!=S(storage,"Serial")){
+            MessageBox.Show(this,S(health,"Warning")+" 请先检查主库和备份盘连接。","暂时不能备份");return;
+        }
+        string msg="仅本次向 "+drive+" 盘写入备份？\\r\\n"+S(health,"Target")+"\\r\\n\\r\\n磁盘存在风险，写入后仍可能丢失。每个新增文件将重新读回核对，发生错误停止。不会删除原件或关闭故障保护。";
+        if(MessageBox.Show(this,msg,"风险盘单次备份",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes)
+            Send("backup-once "+drive+" "+serial);
+    }
     void ExitServer(){
         if(queuedPatch!=null){ShowWindow();MessageBox.Show("正在等待服务端升级，请稍候。");return;}
         if(working){ShowWindow();MessageBox.Show("当前备份、恢复或核验仍在进行，请结束后退出。");return;}
@@ -103,6 +118,7 @@ partial class Desk:Form {
             string status=S(d,"Busy")=="True"?"正在备份或恢复":S(job,"Stage");
             var signal=Map(d,"DiskHealth");
             if(S(signal,"Hold")=="True"&&S(d,"Busy")!="True")status="保护暂停";
+            if(S(job,"Kind")=="风险盘单次备份")status=S(d,"Busy")=="True"?"单次备份 "+N(job,"Done")+"/"+N(job,"Pending"):S(job,"Stage")+" · 风险保护中";
             activity.Text="备份  "+(status==""?"待命":status)+"     ·     本次已生成 "+N(d,"Covers")+" 张封面"+(S(d,"Encoder")=="True"?"":"    缺少视频组件");
             string result=S(d,"Audit");
             bool running=S(d,"Checking")=="True";
@@ -113,7 +129,7 @@ partial class Desk:Form {
             syncing=true;weekly.Checked=S(d,"Weekly")=="True";syncing=false;
             string warn=(S(s,"Warning")+" "+S(d,"Alert")).Trim();
             var health=Map(d,"DiskHealth");
-            if(S(health,"Risk")=="True")warn=(S(health,"TargetRisk")=="True"?"备份盘故障，已阻止新备份 · "+S(health,"Target"):"存储盘风险 · "+S(health,"Main"));
+            if(S(health,"Risk")=="True")warn=(S(health,"TargetRisk")=="True"?(S(job,"Kind")=="风险盘单次备份"?"单次备份 · 保留原件 · ":"备份盘故障，已阻止新备份 · ")+S(health,"Target"):"存储盘风险 · "+S(health,"Main"));
             notice.ForeColor=S(health,"Risk")=="True"?Color.Firebrick:Grey;
             notice.AccessibleDescription=warn;
             foreach(var drive in new[]{main,dest})if(N(drive,"Size")>0&&N(drive,"Free")<N(drive,"Size")*.05)warn+="  "+S(drive,"Letter")+": 可用空间低于 5%";
@@ -142,7 +158,7 @@ partial class Desk:Form {
     }
     const string runKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     Desk(bool silent){
-        Text="桃夭云盘 0.9.11  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
+        Text="桃夭云盘 0.9.12  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
         StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
         ClientSize=new Size(890,696);FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
         TextAt(this,"桃夭云盘",26,13,210,43,20,Ink,true);state=TextAt(this,"正在启动…",200,19,170,35,10,Green,true);
@@ -157,7 +173,7 @@ partial class Desk:Form {
         var ops=Box(26,304,836,163);
         activity=TextAt(ops,"备份和封面",18,10,612,34,11,Ink,true);
         check=TextAt(ops,"完整性核验",18,49,612,32,10,Ink,false);
-        Btn(ops,"立即备份",655,9,160,()=>Send("backup"),true);
+        Btn(ops,"立即备份",655,9,160,BackupClick,true);
         Btn(ops,"立即核验",655,54,160,()=>Send("audit"));
         Btn(ops,"核验报告",655,99,160,()=>{
             string report=Path.Combine(home,@"TaoVault\Integrity.txt");

@@ -220,8 +220,18 @@ func (m *Manager) refreshHealth() {
 	} else {
 		out.TargetOffline = true
 		out.Hold = true
-		out.Target = "备份盘离线或卷标识已改变"
-		out.Warning = "等原备份盘重新上线或选择新盘，已保留核验进度"
+		out.Target = c.Letter + " 盘离线"
+		if _, err := lookup(all, c.Letter); err == nil {
+			out.Target = c.Letter + " 盘卷标识已改变，请核对后重新选择"
+		} else {
+			for _, other := range all {
+				if other.Serial == c.Serial {
+					out.Target += " · 原卷现为 " + other.Letter + " 盘，请核对后重新选择"
+					break
+				}
+			}
+		}
+		out.Warning = out.Target + "，已保留核验进度"
 	}
 	m.health.Lock()
 	if knownFault || (m.health.lastFault == c.Serial && c.Serial != "") {
