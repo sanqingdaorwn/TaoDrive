@@ -1,13 +1,19 @@
-﻿# 桃夭云盘 0.9.7 · 技术交接与文件索引
+﻿# 桃夭云盘 0.9.8 · 技术交接与文件索引
 
 ## 1. 版本与新增入口
 
-以 0.9.6 交付工程为基础，沿用多用户、直连、管理端与回收站修复。源码路径相对工程目录，安装包及恢复边界见《使用与交接》。手机客户端版本号 16，包名 cn.taodrive，独立预览包为 cn.taodrive.preview091。
+以 0.9.7 交付工程为基础，沿用多用户、直连、管理端与回收站修复。源码路径相对工程目录，安装包及恢复边界见《使用与交接》。手机客户端版本号 17，包名 cn.taodrive，独立预览包为 cn.taodrive.preview091。
 
 - client/Client.cs 管理账号、筛选、文件夹拖入、预览与传输重试。client/DriveApi.cs 负责凭据保存、配对、接口请求和传输校验。client/TaoClient.ico 为图标。release/TaoClient.exe 可独立运行。
 - desktop/Users.cs 管理用户与备份，server/users.go 在同一端口按用户标识路由并检查完整凭据。管理指令由本机控制通道发起。主库位于 TaoVault，普通用户位于 TaoUsers/<用户编号>，账号表在 Catalog/Library.sqlite，不可当缓存删除。member.go 负责普通用户独立备份和恢复，主库任务不包含普通用户。
 - 手机首页通过 android/Safety.java 和 ReplicaClient.java 发出任务指令并缓存报告。server/checks.go 与 internal/storage/review.go 在服务端执行。每个账号各自保存结果，TLS 证书相同也不代表相同账号。旧手机检查服务已移出 APK，历史源码和相应的旧用例在 qa/Legacy-*.java.txt。
 - QA 源码包括 server/users_test.go、server/internal/pool/users_test.go、server/windows_client_test.go、qa/ClientFlow.cs、qa/control_flow.py、qa/SafetyFlowTest.java。qa/windows-tests.ps1 和 qa/android-tests.ps1 为历史测试入口。
+
+### 0.9.8 传输层与文件状态
+
+- android/ArchiveIndex.java 批读本轮可用的 MediaStore 版本索引。Link.java 每通道复用 512 KiB 流缓冲与有上限的小文件缓存，局域网双通道，公网单通道。仅收到 /manifest?format=2 的 X-Tao-Small-Put: 1 且局域网地址吻合时可省略小文件探测。重试前重新读取已确认偏移，单项最多再试两次。下载在同一输出流校验 206、Content-Range、文件长度、SHA-256，手机写入错误直接停止。
+- android/TransferRun.java 合并计数、速率与本空间失败清单。Transfers.java 处理手动服务、队列、通知和单项重试。SyncJob.java 让出手动任务，记录独立结果。网络限制下按实际非计费网络绑定直连。Main.java 保存下载目标 ID、长度和空间，避免重复拉取 /list。Catalog.java 缩短目录批次并过滤非法控制字符。
+- server/pages.go 协商小文件直传。server/main.go、upload_windows.go 对部分文件的读取异常和真实内容错误分开处理。使用同卷且拒绝覆盖的 MoveFile 发布，冲突返回 HTTP 409，校验不符返回 422，存储异常返回 503。隔离目录首份异常数据不自动清除，不能用作有效副本。
 
 ### 0.9.7 相册与播放管线
 

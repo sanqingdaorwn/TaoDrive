@@ -146,6 +146,7 @@ func (d *Drive) page(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if tag != "" {
+		w.Header().Set("X-Tao-Small-Put", "1")
 		w.Header().Set("ETag", tag)
 		if r.Header.Get("If-None-Match") == tag {
 			w.WriteHeader(http.StatusNotModified)

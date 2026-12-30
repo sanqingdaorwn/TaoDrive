@@ -55,7 +55,7 @@ final class Extras {
         a.info(group,Groups.VIDEO,"继续观看","查看此空间尚未看完的视频",v->PlaybackHistory.show(a));a.line(group);
         a.info(group,DriveUi.LIB,"缩略图缓存","查看占用或清除本空间缓存",v->cacheSettings());
         a.line(group);
-        a.info(group,DriveUi.REFRESH,"检查更新",version>16?"有新版 · "+version:"从配对 NAS 的 Updates 目录检查",v->Spaces.update(a));
+        a.info(group,DriveUi.REFRESH,"检查更新",version>17?"有新版 · "+version:"从配对 NAS 的 Updates 目录检查",v->Spaces.update(a));
         a.gap(p,12);
     }
     boolean matches(Main.Cloud f){

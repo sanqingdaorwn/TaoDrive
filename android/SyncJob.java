@@ -20,13 +20,14 @@ public class SyncJob extends JobService {
                     message=link.sync(mask,true,s->{});
                 }
             } catch(InterruptedException cancelled){
-                message="上次定期备份已取消";
+                retry=prefs.getBoolean("auto",false)&&("手动任务优先".equals(cancelled.getMessage())||"等待非计费网络".equals(cancelled.getMessage()));
+                message=retry?"已让出传输，等待下次调度":"上次定期备份已取消";
             } catch(Exception e){
                 retry=true;message="未完成 · "+e.getMessage();
             }
             if(task==Thread.currentThread()){
-                if(!message.isEmpty())prefs.edit().putString("report",message)
-                    .putLong("reportTime",System.currentTimeMillis()).apply();
+                if(!message.isEmpty())prefs.edit().putString("periodicReport",message)
+                    .putLong("periodicTime",System.currentTimeMillis()).apply();
                 jobFinished(p,retry);
             }
             }finally{active.decrementAndGet();}

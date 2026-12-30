@@ -34,7 +34,7 @@ class Link {
     return cfg.getString("key").equals(active.optString("key"))&&pin.equals(scope(active));
  }
  volatile String host;
- volatile boolean posters,offline;
+ volatile boolean posters,offline,smallPut;
  Link(Context c,String config)throws Exception{
  ctx=c.getApplicationContext();prefs=ctx.getSharedPreferences("vault",0);
  cfg=new JSONObject(config==null?prefs.getString("config","{}"):config);
@@ -60,6 +60,15 @@ class Link {
     catch(Exception e){return false;}
  }
  private android.net.Network network;
+ private boolean unmetered;
+ private android.net.Network allowedNetwork()throws InterruptedException{
+    android.net.ConnectivityManager cm=ctx.getSystemService(android.net.ConnectivityManager.class);
+    android.net.Network net=cm.getActiveNetwork();
+    android.net.NetworkCapabilities caps=net==null?null:cm.getNetworkCapabilities(net);
+    if(caps==null||!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+        throw new InterruptedException("等待非计费网络");
+    return net;
+ }
  private String lan="";
  private volatile long retryLan;
  static boolean sharesSubnet(byte[] a,byte[] b,int bits){
@@ -106,7 +115,8 @@ class Link {
     if(!h.matches("(\\[[a-fA-F0-9:]+\\]|[0-9.]+):(24483|245[0-9]{2})"))throw new IOException("地址无效");
     InetAddress ip=InetAddress.getByName(h.substring(0,h.lastIndexOf(':')));
     if(!(ip instanceof Inet4Address?ip.isSiteLocalAddress():(ip.getAddress()[0]&0xe0)==0x20))throw new IOException("地址不可用");
-    HttpsURLConnection u=(HttpsURLConnection)new URL("https://"+h+path).openConnection(Proxy.NO_PROXY);
+    URL target=new URL("https://"+h+path);
+    HttpsURLConnection u=(HttpsURLConnection)(unmetered?allowedNetwork().openConnection(target,Proxy.NO_PROXY):target.openConnection(Proxy.NO_PROXY));
     u.setSSLSocketFactory(factory);u.setHostnameVerifier(verifier);
     u.setInstanceFollowRedirects(false);u.setConnectTimeout(2500);u.setReadTimeout(path.startsWith("/thumb?")?15000:path.startsWith("/safety/job")?12000:path.startsWith("/safety")?600000:180000);
     if(!member.isEmpty()&&path.startsWith("/pair"))u.setRequestProperty("X-Tao-Account",member);
@@ -115,7 +125,8 @@ class Link {
  }
  static void expect(HttpsURLConnection u,int wanted)throws IOException{
     int status=u.getResponseCode();
-    if(status!=wanted)throw new IllegalStateException("NAS HTTP "+status+(status==401||status==403?" · 请重新配对":status==409?" · 请重新同步以续传":""));
+    if(status!=wanted)throw new IllegalStateException("NAS HTTP "+status+(status==401||status==403?" · 请重新配对":status==409?" · 请刷新归档后重试":
+        status==503?" · NAS 暂不可用，请检查服务与磁盘":status==500?" · 请检查 NAS 日志与可用空间":""));
  }
  LinkedHashSet<String> routes()throws Exception{
     JSONArray a=cfg.getJSONArray("hosts");LinkedHashSet<String> all=new LinkedHashSet<>();
@@ -173,6 +184,10 @@ class Link {
                 u.setDoOutput(true);u.setRequestMethod((path.startsWith("/pair")||path.startsWith("/safety")||path.equals("/organize")||path.equals("/sources")||path.equals("/trash")||path.equals("/restore")||path.equals("/storage"))?"POST":"PUT");
                 u.setFixedLengthStreamingMode(body.length);
                 try(OutputStream o=u.getOutputStream()){o.write(body);}
+            }
+            if(path.equals("/manifest?format=2")){
+                u.getResponseCode();
+                smallPut="1".equals(u.getHeaderField("X-Tao-Small-Put"));
             }
             if(conditional&&u.getResponseCode()==304){
                 if(!("\""+revision+"\"").equals(u.getHeaderField("ETag")))throw new IOException("归档版本未确认");
@@ -241,10 +256,12 @@ class Link {
  static class Meter {
     long since=System.nanoTime(),bytes,elapsed,all;
     final Progress output;
+    TransferRun run;
     String last="";
     Meter(Progress p){output=p;}
     void start(){since=System.nanoTime();bytes=0;}
     void update(int n,long pos,long total,String stage){
+        if(run!=null)run.bytes.addAndGet(n);
         bytes+=n;
         long now=System.nanoTime(),ns=now-since;
         if(ns>=400000000L||pos>=total){
@@ -262,12 +279,12 @@ class Link {
     try {
         u.setDoOutput(true);u.setRequestMethod("PUT");u.setFixedLengthStreamingMode(len);
         try(OutputStream out=u.getOutputStream()){
-            int left=len;
+            int left=len,guardAt=len;
             while(left>0){
                 Library.check();Transfers.guard(prefs,scheduled);
-                if((left & ((4<<20)-1))==0)checkTask(mask,scheduled);
+                if(left<=guardAt){checkTask(mask,scheduled);guardAt=left-(4<<20);}
                 int n=in.read(buf,0,Math.min(buf.length,left));
-                if(n<0)throw new EOFException("文件已变化，请重试");
+                if(n<0)throw new SourceError(new EOFException("文件已变化，请重试"));
                 out.write(buf,0,n);left-=n;
                 meter.update(n,offset+len-left,total,title);
             }
@@ -278,26 +295,64 @@ class Link {
         return new JSONObject(new String(reply,"UTF-8"));
     }finally{if(!done)u.disconnect();}
  }
+ // Keep the same destination stream and digest across a brief disconnect.
+ // A provider write failure can have an unknown position and is never retried.
  String receive(String id,long size,Uri destination,Progress progress)throws Exception{
-    HttpsURLConnection u=connect(host,"/file?id="+id);boolean done=false;
+    if(size<1||!id.matches("[0-9a-f]{64}")||destination==null)throw new IOException("下载参数无效");
+    MessageDigest digest=MessageDigest.getInstance("SHA-256");
+    Meter meter=new Meter(progress);
+    OutputStream out=null;
+    byte[] buf=new byte[512<<10];
+    long pos=0;int retries=0;String broken="";
     try{
-        expect(u,200);
-        if(u.getContentLengthLong()>=0 && u.getContentLengthLong()!=size)throw new IOException("NAS 文件大小变化");
-        MessageDigest md=MessageDigest.getInstance("SHA-256");
-        Meter meter=new Meter(progress);
-        try(InputStream input=u.getInputStream();OutputStream out=ctx.getContentResolver().openOutputStream(destination,"wt")){
-            if(out==null)throw new IOException("下载目录不可用");
-            byte[] buf=new byte[512<<10];
-            String label="下载 · "+route();long pos=0;int n;
-            while((n=input.read(buf))!=-1){
+        while(pos<size){
+            Library.check();
+            if(!current())throw new InterruptedException("空间已改变");
+            List<String> hosts=new ArrayList<>(routes());
+            if(hosts.isEmpty())throw new IOException("找不到直连地址");
+            if(hosts.size()>1&&hosts.remove(broken))hosts.add(broken);
+            String selected=hosts.get(0);
+            HttpsURLConnection u=null;boolean complete=false;
+            try {
+                u=connect(selected,"/file?id="+id);
+                u.setReadTimeout(36000);
+                if(pos>0)u.setRequestProperty("Range","bytes="+pos+"-");
+                expect(u,pos>0?206:200);
+                long remain=size-pos;
+                if((u.getContentLengthLong()>=0&&u.getContentLengthLong()!=remain)||
+                   (pos>0&&!("bytes "+pos+"-"+(size-1)+"/"+size).equalsIgnoreCase(u.getHeaderField("Content-Range"))))
+                    throw new IllegalStateException("下载续传位置不匹配，请重新下载");
+                host=selected;
+                try(InputStream input=u.getInputStream()){
+                    if(out==null)try{
+                        out=ctx.getContentResolver().openOutputStream(destination,"wt");
+                        if(out==null)throw new IOException();
+                    }catch(IOException write){throw new IllegalStateException("保存位置不可写，请检查权限和空间",write);}
+                    String label="下载 · "+route()+(retries==0?"":" · 已续传 "+retries+" 次");
+                    long guardAt=pos;
+                    while(pos<size){
+                        Library.check();
+                        if(pos>=guardAt){if(!current())throw new InterruptedException("空间已改变");guardAt=pos+(4<<20);}
+                        int n=input.read(buf,0,(int)Math.min(size-pos,buf.length));
+                        if(n<0)throw new EOFException();
+                        try{out.write(buf,0,n);}
+                        catch(IOException write){throw new IllegalStateException("手机写入失败，请检查可用空间",write);}
+                        digest.update(buf,0,n);pos+=n;meter.update(n,pos,size,label);
+                    }
+                    complete=true;
+                }
+            }catch(IOException problem){
                 Library.check();
-                if(pos+n>size)throw new IOException("下载长度异常");
-                out.write(buf,0,n);md.update(buf,0,n);pos+=n;meter.update(n,pos,size,label);
-            }
-            if(pos!=size||!id.equals(hex(md.digest())))throw new IOException("下载校验未通过，请重新下载");
+                if(pos==size||problem instanceof SSLHandshakeException||++retries>3)
+                    throw new IOException("下载中断，请重新下载",problem);
+                broken=selected;
+                progress.show("下载中断 · 从 "+DriveUi.size(pos)+" 处续传 · "+retries+"/3");
+                Thread.sleep(600L*retries);
+            }finally{if(!complete&&u!=null)u.disconnect();}
         }
-        done=true;return "下载完成，校验通过"+meter.average();
-    }finally{if(!done)u.disconnect();}
+    }finally{if(out!=null)out.close();}
+    if(pos!=size||!id.equals(hex(digest.digest())))throw new IOException("下载校验未通过，请重新下载");
+    return "下载完成，校验通过"+meter.average()+(retries==0?"":" · 续传 "+retries+" 次");
  }
 
  String get(String p)throws Exception{return new String(request(p,null,0,0),"UTF-8");}
@@ -314,15 +369,29 @@ class Link {
 
  static final Object lock=new Object(),spaceGuard=new Object();
 
- String sha(Doc f)throws Exception {
+ String sha(Doc f)throws Exception {return sha(f,0,false,null,null,null,"");}
+ String sha(Doc f,int mask,boolean scheduled,byte[] snapshot,byte[] buffer,Progress progress,String title)throws Exception {
     MessageDigest m=MessageDigest.getInstance("SHA-256");
-    long total=0;
+    long total=0,stamp=android.os.SystemClock.elapsedRealtime();
     try(InputStream in=ctx.getContentResolver().openInputStream(f.uri)){
         if(in==null)throw new FileNotFoundException(f.name);
-        byte[] b=new byte[262144];
+        boolean cache=snapshot!=null&&f.size>0&&f.size<=snapshot.length;
+        byte[] b=buffer==null?new byte[262144]:buffer;
         int n;
         while((n=in.read(b))!=-1){
             Library.check();
+            if(mask!=0){
+                Transfers.guard(prefs,scheduled);
+                if((total>>22)!=((total+n)>>22)){
+                    checkTask(mask,scheduled);
+                    long now=android.os.SystemClock.elapsedRealtime();
+                    if(progress!=null&&now-stamp>=500){
+                        progress.show("读取与校验 "+((total+n)*100/Math.max(1,f.size))+"% · "+title);stamp=now;
+                    }
+                }
+            }
+            if(n>f.size-total)throw new IOException("文件大小变化，请重试");
+            if(cache)System.arraycopy(b,0,snapshot,(int)total,n);
             m.update(b,0,n);
             total+=n;
         }
@@ -335,6 +404,7 @@ class Link {
  void checkTask(int mask, boolean scheduled)throws Exception {
     Library.check();
     Transfers.guard(prefs,scheduled);
+    if(unmetered)allowedNetwork();
     boolean limited=!scheduled&&prefs.contains("workItems");
     if(!current()||(limited?(!pin.equals(prefs.getString("workPin",""))||mask!=prefs.getInt("workScope",0)):mask!=Library.mask(prefs)))
         throw new InterruptedException("备份来源已改变");
@@ -343,6 +413,7 @@ class Link {
  }
  String sync(int mask,boolean scheduled,Progress progress)throws Exception {
     synchronized(lock){
+        unmetered=scheduled||prefs.getBoolean("manualUnmetered",false);
         checkTask(mask,scheduled);
         if(mask==0)throw new IOException("请先选择备份范围");
         progress.show("读取所选媒体…");
@@ -362,20 +433,24 @@ class Link {
         JSONArray remote=library.items;
         for(int i=0;i<remote.length();i++)stored.add(remote.getJSONObject(i).getString("ID"));
         final int lanes=localFirst().isEmpty()?1:2;
-        final AtomicInteger cursor=new AtomicInteger(),added=new AtomicInteger(),existing=new AtomicInteger(),
-            missed=new AtomicInteger(),skipped=new AtomicInteger();
-        final AtomicLong sent=new AtomicLong();
-        final long started=System.nanoTime();
+        final AtomicInteger cursor=new AtomicInteger();
+        final TransferRun run=new TransferRun(this,snap.docs.size(),lanes,scheduled);
+        final AtomicInteger added=run.added,existing=run.existing,skipped=run.skipped;
         final Object[] guards=new Object[64];for(int i=0;i<guards.length;i++)guards[i]=new Object();
         ExecutorService pool=Executors.newFixedThreadPool(lanes);
         CompletionService<Void> results=new ExecutorCompletionService<>(pool);
         try(ArchiveIndex index=new ArchiveIndex(ctx,pin)){
             try{
+                index.prepare(snap.docs);
+                checkTask(mask,scheduled);
                 for(int k=0;k<lanes;k++)results.submit(()->{
                     Link channel=new Link(ctx,null);channel.host=host;
                     if(!pin.equals(channel.pin))throw new InterruptedException();
+                    channel.unmetered=unmetered;channel.smallPut=smallPut;
                     byte[] window=new byte[512<<10];
-                    Meter meter=new Meter(progress);
+                    int capacity=(int)Math.min(lanes>1?4<<20:2<<20,Runtime.getRuntime().maxMemory()/(32*lanes));
+                    byte[] small=new byte[Math.max(0,capacity)];
+                    Meter meter=new Meter(progress);meter.run=run;
                     for(;;){
                         checkTask(mask,scheduled);
                         int i=cursor.getAndIncrement();if(i>=snap.docs.size())break;
@@ -385,25 +460,34 @@ class Link {
                         if(!Transfers.rule(prefs,uri).isEmpty()){skipped.incrementAndGet();continue;}
                         String id=index.known(f);
                         if(id!=null&&library.skip(id,scheduled)){skipped.incrementAndGet();continue;}
-                        if(id!=null&&stored.contains(id)){library.remember(channel,f,id);Transfers.finished.add(uri);existing.incrementAndGet();continue;}
+                        if(id!=null&&stored.contains(id)){library.remember(channel,f,id);run.record(f,null);Transfers.finished.add(uri);existing.incrementAndGet();continue;}
                         try{
                             Transfers.current.set(uri);Transfers.uploading.add(uri);
                             progress.show("校验 "+title);
-                            id=channel.sha(f);
+                            try{id=channel.sha(f,mask,scheduled,small,window,progress,title);}
+                            catch(IOException e){throw new SourceError(e);}
                             if(library.skip(id,scheduled)){index.remember(f,id);skipped.incrementAndGet();continue;}
                             synchronized(guards[id.hashCode()&63]){
                                 checkTask(mask,scheduled);
-                                if(!stored.contains(id)&&channel.sendFile(f,id,mask,scheduled,title,progress,meter,window))
+                                if(!stored.contains(id)&&channel.sendWithRetry(f,id,mask,scheduled,title,progress,meter,window,small,run))
                                     added.incrementAndGet();
                                 else existing.incrementAndGet();
                                 stored.add(id);
                             }
-                            index.remember(f,id);library.remember(channel,f,id);Transfers.finished.add(uri);
-                        }catch(Transfers.Deferred later){skipped.incrementAndGet();}
-                        catch(FileNotFoundException|SecurityException gone){missed.incrementAndGet();}
+                        }catch(Transfers.Deferred later){skipped.incrementAndGet();continue;}
+                        catch(SourceError|FileNotFoundException gone){run.record(f,"手机文件不可读或已变化，请检查原件");continue;}
+                        catch(SecurityException denied){run.record(f,"请检查手机媒体或文件夹访问权限");continue;}
+                        catch(IllegalStateException problem){
+                            String message=String.valueOf(problem.getMessage());
+                            if(message.startsWith("NAS HTTP 422"))run.record(f,"内容校验失败，请检查原件后重试");
+                            else if(message.startsWith("NAS HTTP 409"))run.record(f,"归档状态冲突，请刷新或检查回收站");
+                            else if(message.startsWith("NAS HTTP 400"))run.record(f,"NAS 无法接受该文件的名称或大小");
+                            else throw problem;
+                            continue;
+                        }
                         finally{Transfers.uploading.remove(uri);Transfers.current.remove();}
+                        index.remember(f,id);library.remember(channel,f,id);run.record(f,null);Transfers.finished.add(uri);
                     }
-                    sent.addAndGet(meter.all);
                     return null;
                 });
                 for(int k=0;k<lanes;k++)results.take().get();
@@ -415,26 +499,78 @@ class Link {
                 boolean interrupted=false;
                 while(!pool.isTerminated())try{pool.awaitTermination(1,TimeUnit.SECONDS);}catch(InterruptedException e){interrupted=true;}
                 if(interrupted)Thread.currentThread().interrupt();
+                run.save();
             }
         }
+        checkTask(mask,scheduled);
         library.flush(this);
-        String rate=sent.get()>0?String.format(Locale.CHINA," · 整体均速 %.1f MB/s",sent.get()*1000d/(System.nanoTime()-started)):"";
-        return (library.supported?"":"升级 NAS 才能保存目录 · ")+"新增 "+added+" 个 · 已有 "+existing+" 个"+(skipped.get()==0?"":" · 跳过 "+skipped+" 个")+(missed.get()==0?"":" · 无法读取 "+missed+" 个")+rate;
+        return (library.supported?"":"升级 NAS 才能保存目录 · ")+run.summary();
     }
  }
- boolean sendFile(Doc f,String id,int mask,boolean scheduled,String title,Progress progress,Meter meter,byte[] window)throws Exception {
+ static final class SourceError extends IOException{
+    SourceError(IOException e){super("无法读取手机原件",e);}
+ }
+ static final class CheckedSource extends FilterInputStream{
+    CheckedSource(InputStream in){super(in);}
+    public int read()throws IOException{try{return in.read();}catch(IOException e){throw new SourceError(e);}}
+    public int read(byte[] b,int off,int len)throws IOException{try{return in.read(b,off,len);}catch(IOException e){throw new SourceError(e);}}
+    public long skip(long n)throws IOException{try{return in.skip(n);}catch(IOException e){throw new SourceError(e);}}
+ }
+ InputStream source(Doc f,byte[] small)throws IOException{
+    if(f.size>0&&f.size<=small.length)return new ByteArrayInputStream(small,0,(int)f.size);
+    try{
+        InputStream stream=ctx.getContentResolver().openInputStream(f.uri);
+        if(stream==null)throw new FileNotFoundException(f.name);
+        return new CheckedSource(stream);
+    }catch(IOException e){throw new SourceError(e);}
+ }
+ // Re-probe the durable offset after a lost response. Never guess how many
+ // bytes the server accepted and never retry authorization or disk failures.
+ boolean sendWithRetry(Doc f,String id,int mask,boolean scheduled,String title,Progress progress,
+                         Meter meter,byte[] window,byte[] small,TransferRun run)throws Exception{
+    for(int retry=0;;retry++){
+        checkTask(mask,scheduled);
+        try{
+            // Only a paired, responsive LAN with advertised support. A
+            // conflict or uncertain response always goes via the probe.
+            if(retry==0&&smallPut&&f.size>0&&f.size<=small.length&&!host.isEmpty()&&host.equals(localFirst())){
+                String url="/upload?id="+id+"&size="+f.size+"&name="+Uri.encode(f.name)+(scheduled?"&scheduled=1":"");
+                meter.start();
+                JSONObject result=putSegment(url,source(f,small),window,(int)f.size,0,f.size,mask,scheduled,route()+" · "+title,meter);
+                if(!result.getBoolean("done")||result.getLong("offset")!=f.size)throw new IOException("归档未确认");
+                return true;
+            }
+            return sendFile(f,id,mask,scheduled,title,progress,meter,window,small);
+        }
+        catch(SourceError|FileNotFoundException|SSLHandshakeException e){throw e;}
+        catch(IllegalStateException e){
+            String detail=String.valueOf(e.getMessage());
+            if(retry>=2||!detail.matches("NAS HTTP (409|408|429|502|504).*"))throw e;
+        }catch(IOException e){
+            if(retry>=2)throw new IOException("直连中断，已保留分块。请在传输页继续",e);
+            if(host.equals(localFirst()))retryLan=android.os.SystemClock.elapsedRealtime()+15000;
+        }
+        run.retries.incrementAndGet();
+        progress.show("重新核对续传位置 "+(retry+1)+"/2 · "+title);
+        for(int n=0;n<4*(retry+1);n++){checkTask(mask,scheduled);Thread.sleep(200);}
+    }
+ }
+ boolean sendFile(Doc f,String id,int mask,boolean scheduled,String title,Progress progress,Meter meter,byte[] window,byte[] small)throws Exception {
     String url="/upload?id="+id+"&size="+f.size+"&name="+Uri.encode(f.name)+(scheduled?"&scheduled=1":"");
     JSONObject r=new JSONObject(get(url));
     long off=r.getLong("offset");
-    if(r.getBoolean("done"))return false;
-    if(off<0||off>=f.size)throw new IOException("NAS 续传位置无效");
-    try(InputStream in=ctx.getContentResolver().openInputStream(f.uri)){
-        if(in==null)throw new FileNotFoundException(f.name);
+    if(r.getBoolean("done")){
+        if(off!=f.size)throw new IllegalStateException("NAS 归档长度不符");
+        return false;
+    }
+    if(off<0||off>=f.size)throw new IllegalStateException("NAS 续传位置无效");
+    try(InputStream in=source(f,small)){
         long skip=off;
         while(skip>0){
             Library.check();
+            Transfers.guard(prefs,scheduled);
             long k=in.skip(skip);
-            if(k<=0){if(in.read()<0)throw new EOFException();k=1;}
+            if(k<=0){if(in.read()<0)throw new SourceError(new EOFException());k=1;}
             skip-=k;
         }
         int maxLen=Math.min(r.optInt("streamMax",0),host.startsWith("[")?16<<20:128<<20);
@@ -459,7 +595,7 @@ class Link {
             data.readFully(b);
             r=new JSONObject(new String(request(url+"&offset="+off,b,0,0),"UTF-8"));
             if(r.getLong("offset")!=off+b.length)throw new IOException("进度不一致，请重试");
-            off+=b.length;
+            off+=b.length;meter.update(b.length,off,f.size,title);
         }
         if(!r.getBoolean("done"))throw new IOException("归档未确认");
         return true;

@@ -164,7 +164,7 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			d.page(w, r)
 			return
 		case "/addresses":
-			send(w, map[string]any{"hosts": addresses(d.port), "version": 16})
+			send(w, map[string]any{"hosts": addresses(d.port), "version": 17})
 			return
 		case "/updates":
 			d.updates(w, r)
@@ -335,15 +335,25 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var n int64
 	done := false
-	if s, e := os.Stat(file); e == nil {
-		if s.Size() != size {
+	if s, e := os.Lstat(file); e == nil {
+		if !s.Mode().IsRegular() || s.Size() != size {
 			bad(w, 409)
 			return
 		}
 		done = true
 		n = size
-	} else if s, e := os.Stat(part); e == nil {
+	} else if !os.IsNotExist(e) {
+		bad(w, 503)
+		return
+	} else if s, e := os.Lstat(part); e == nil {
+		if !s.Mode().IsRegular() || s.Size() > size {
+			bad(w, 409)
+			return
+		}
 		n = s.Size()
+	} else if !os.IsNotExist(e) {
+		bad(w, 503)
+		return
 	}
 	var streamed string
 	if !done && r.Method == "PUT" {
@@ -376,12 +386,22 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if streamed == "" {
 			streamed = digest(part)
 		}
+		// A read error is not evidence of a wrong digest. Retain the
+		// contiguous upload so the next request can finish verification.
+		if streamed == "" {
+			bad(w, 503)
+			return
+		}
 		if streamed != id {
-			os.Remove(part)
+			if err := rejectUpload(part, id); err != nil {
+				log.Printf("无法隔离未通过校验的上传 %s，保留分块", id[:10])
+				bad(w, 409)
+				return
+			}
 			bad(w, 422)
 			return
 		}
-		if os.Rename(part, file) != nil {
+		if publishPart(part, file) != nil {
 			bad(w, 500)
 			return
 		}
@@ -402,6 +422,9 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			case d.warm <- Item{id, name, size, time.Now().UnixMilli()}:
 			default:
 			}
+		} else if e != nil {
+			bad(w, 503)
+			return
 		}
 	}
 	if done && !missing(bin+".skip") {

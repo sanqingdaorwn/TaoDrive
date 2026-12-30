@@ -25,6 +25,7 @@ final class Safety {
         Map<String,String> known=new HashMap<>();
         Map<String,Integer> count=new HashMap<>();
         try(ArchiveIndex idx=new ArchiveIndex(a,nas.pin)){
+            idx.prepare(lib.docs);
             for(Library.Doc f:lib.docs){
                 if(Thread.currentThread().isInterrupted())return;
                 String id=idx.known(f);

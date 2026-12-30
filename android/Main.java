@@ -43,7 +43,10 @@ public class Main extends DriveUi {
     long pickedSize;
     int page=0, filter=-1, epoch=0, connection=0, requestGeneration=0;
     boolean busy, online, checking, cloudTab, visible, observing, registering;
-    String status="",networkError="",pending,album="";
+    String status="",networkError="",pending,album="",pendingPin="";
+    long pendingSize;
+    ProgressBar transferBar;
+    TextView transferMetrics;
     ScrollView sc;
     LinearLayout root,body;
     TextView badge,report,summary,summarySize;
@@ -129,7 +132,7 @@ public class Main extends DriveUi {
             extras.person=state.getString("person","");
         }
         if(state!=null){tools.query=state.getString("query","");tools.stars=state.getBoolean("stars");}
-        if(state!=null){pending=state.getString("pending");page=state.getInt("page");cloudTab=state.getBoolean("cloud");inTrash=cloudTab&&state.getBoolean("trash");filter=state.getInt("filter",-1);}
+        if(state!=null){pending=state.getString("pending");pendingSize=state.getLong("pendingSize");pendingPin=state.getString("pendingPin","");page=state.getInt("page");cloudTab=state.getBoolean("cloud");inTrash=cloudTab&&state.getBoolean("trash");filter=state.getInt("filter",-1);}
         if(state!=null){
             album=state.getString("album","");geoFilter=state.getString("place","");
             anchorId=state.getString("anchor","");anchorTop=state.getInt("top");anchorIndex=state.getInt("first");
@@ -147,7 +150,7 @@ public class Main extends DriveUi {
         out.putString("anchor",anchorId);out.putInt("first",anchorIndex);out.putInt("top",anchorTop);
         out.putString("photo",viewer!=null?viewer.currentId():restorePhoto);
         out.putString("lastVideo",lastVideo);out.putString("reveal",reveal);
-        super.onSaveInstanceState(out);out.putString("pending",pending);out.putInt("page",page);
+        super.onSaveInstanceState(out);out.putString("pending",pending);out.putLong("pendingSize",pendingSize);out.putString("pendingPin",pendingPin);out.putInt("page",page);
         out.putBoolean("cloud",cloudTab);out.putBoolean("trash",inTrash);out.putInt("filter",filter);
     }
     void open(){
@@ -590,14 +593,17 @@ public class Main extends DriveUi {
     }
     final Runnable transferWatch=new Runnable(){
         boolean last;
+        long shown=-1;
         public void run(){
             if(!live()||!visible)return;
-            if(last!=Transfers.running){
+            long stamp=prefs.getLong("reportTime",0);
+            boolean changed=shown>=0&&stamp!=shown;shown=stamp;
+            if(last!=Transfers.running||(!Transfers.running&&changed)){
                 last=Transfers.running;
                 if(!last){lastCloud=0;refreshCloud(true);scanLocal();}
                 if(page==2||page==0||page==1)render(true);
             }
-            if(last&&page==2&&report!=null)report.setText(Transfers.line);
+            if(last&&page==2&&report!=null){report.setText(Transfers.line);TransferRun.draw(transferBar,transferMetrics);}
             if(last||prefs.getString("manual","").equals("running"))ui.postDelayed(this,900);
         }
     };
@@ -607,13 +613,35 @@ public class Main extends DriveUi {
         bold(c,busy||Transfers.running?"正在传输":"备份记录",18,INK);gap(c,10);
         long time=prefs.getLong("reportTime",0);
         report=txt(c,Transfers.running?Transfers.line:busy?status:prefs.getString("report","还没有备份记录"),15,GREEN);
+        transferBar=null;transferMetrics=null;
+        if(Transfers.running){
+            gap(c,8);
+            transferBar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+            transferBar.setIndeterminate(true);
+            c.addView(transferBar,params(MATCH,10));
+            transferMetrics=txt(c,"正在准备队列…",13,MUTED);
+            TransferRun.draw(transferBar,transferMetrics);
+        }
         Transfers.controls(this,c);
+        TransferRun.issues(this,c);
         if(!Transfers.running&&!busy&&time!=0){gap(c,6);txt(c,date(time),12,MUTED);}
         gap(body,12);
         LinearLayout info=card(body);
         String scopes=Groups.title(Library.mask(prefs));
         info(info,LIB,"备份范围",scopes.isEmpty()?"去首页选择":scopes,v->go(0));line(info);
         info(info,SYNC,"定期备份",prefs.getBoolean("auto",false)?"已开启 · 仅非计费网络":"未开启",v->go(0));
+        if(prefs.contains("periodicReport")){
+            txt(info,"上次定期备份 · "+date(prefs.getLong("periodicTime",0)),12,MUTED);
+            txt(info,prefs.getString("periodicReport",""),13,MUTED);
+        }
+        line(info);
+        info(info,SYNC,"手动上传",prefs.getBoolean("manualUnmetered",false)?"仅非计费网络":"允许移动数据",v->{
+            if(Transfers.running||busy){toast("请在传输结束后调整");return;}
+            new AlertDialog.Builder(this).setTitle("手动上传使用的网络")
+              .setItems(new String[]{"允许移动数据与 Wi-Fi","仅非计费网络"},(d,i)->{
+                  prefs.edit().putBoolean("manualUnmetered",i==1).apply();render(true);
+              }).show();
+        });
         line(info);info(info,NAS,"NAS 文件",online?cloud.size()+" 个归档":checking?"正在连接":networkError,v->remote());
         gap(body,18);
         if(!Transfers.running&&!busy)button(body,"立即同步",v->sync());
@@ -672,7 +700,7 @@ public class Main extends DriveUi {
             });line(m);
         }
         info(m,KEY,"系统权限设置","管理媒体授权和相机权限",v->systemSettings());
-        gap(body,15);txt(body,"桃夭云盘 0.9.7  ·  仅直连，无中继",13,MUTED);
+        gap(body,15);txt(body,"桃夭云盘 0.9.8  ·  仅直连，无中继",13,MUTED);
         gap(body,8);report=txt(body,status,13,GREEN);
     }
     void remote(){tools.query="";tools.stars=false;cloudTab=true;filter=-1;album=geoFilter="";go(1);}
@@ -717,18 +745,11 @@ public class Main extends DriveUi {
             }catch(Exception e){toast("无法获得此目录的长期权限");}
         }else if(n==3&&pending!=null){
             String id=pending;pending=null;
+            Link nas=link;long length=pendingSize;
+            if(nas==null||!nas.pin.equals(pendingPin)||length<=0){toast("归档已改变，请重新选择");return;}
             Uri target=data.getData();page=2;
-            perform("正在下载…",()->download(id,target),true);
+            perform("正在下载…",()->nas.receive(id,length,target,this::message),true);
         }
-    }
-    String download(String id,Uri dst)throws Exception{
-
-        long length=0;JSONArray files=new JSONArray(link.get("/list"));
-        for(int j=0;j<files.length();j++){
-            JSONObject f=files.getJSONObject(j);if(id.equals(f.getString("ID")))length=f.getLong("Size");
-        }
-        if(length==0)throw new IOException("归档不可用");
-        return link.receive(id,length,dst,this::message);
     }
 
     PhotoView viewer;
@@ -1423,7 +1444,8 @@ public class Main extends DriveUi {
             if(i==moveIndex&&i!=starIndex){confirmChanges(Collections.singletonList(f),false);return;}
             if(i==0)preview(f);
             if(i==1){
-                pending=f.id;
+                if(link==null||!online){toast("请先连接 NAS");return;}
+                pending=f.id;pendingSize=f.size;pendingPin=link.pin;
                 startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/octet-stream")
                     .putExtra(Intent.EXTRA_TITLE,f.name),3);
             }

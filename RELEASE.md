@@ -1,15 +1,15 @@
-# 桃夭云盘 0.9.7 · 大相册与播放器
+# 桃夭云盘 0.9.8 · 传输队列与断点续传
 
-分批读取大相册，复用未变化的目录页，记住筛选位置。改善照片放大和视频续看，可清除缩略图缓存。
+汇总双路上传速度，支持失败清单、单项重试、手动网络限制和下载断线续传。服务端保护未完成分块。
 
 ## 下载
 
-- `TaoDrive-Windows-0.9.7.zip` 用于Windows NAS 服务端安装。
-- `TaoDrive-patch-0.9.7.zip` 用于更新已有服务端。
-- `TaoDrive-0.9.7.apk` 用于Android 原包名渠道安装。
-- `TaoDrive-0.9.7-preview.apk` 用于独立预览渠道安装。
-- `TaoClient-0.9.7.exe` 用于普通 Windows 电脑访问云盘。
-- `TaoDrive-source-0.9.7.zip` 用于查看或继续开发本版工程。
+- `TaoDrive-Windows-0.9.8.zip` 用于Windows NAS 服务端安装。
+- `TaoDrive-patch-0.9.8.zip` 用于更新已有服务端。
+- `TaoDrive-0.9.8.apk` 用于Android 原包名渠道安装。
+- `TaoDrive-0.9.8-preview.apk` 用于独立预览渠道安装。
+- `TaoClient-0.9.8.exe` 用于普通 Windows 电脑访问云盘。
+- `TaoDrive-source-0.9.8.zip` 用于查看或继续开发本版工程。
 
 ## 安装与升级
 

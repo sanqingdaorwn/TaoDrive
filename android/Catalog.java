@@ -23,6 +23,7 @@ final class Catalog {
     private final Map<String,JSONObject> archived=new HashMap<>();
     private final Set<String> queued=new HashSet<>();
     private JSONArray batch=new JSONArray();
+    private long savedAt=android.os.SystemClock.elapsedRealtime();
 
     Catalog(String data)throws Exception{
         this(new JSONTokener(data).nextValue());}
@@ -74,17 +75,19 @@ final class Catalog {
             return;
         }
         int type=d.type()==Groups.FOLDER?Groups.typeOf(d.name):d.type();
-        JSONObject row=new JSONObject().put("ID",id).put("Folder",d.folder).put("Media",KINDS[type])
+        String label=d.folder.replace('\n',' ').replace('\r',' ').replace((char)0,' ');
+        if(label.getBytes("UTF-8").length>2048)label=label.substring(0,Math.min(640,label.length()));
+        JSONObject row=new JSONObject().put("ID",id).put("Folder",label).put("Media",KINDS[type])
             .put("Captured",d.captured).put("Modified",d.modified);
         if(gps!=null)row.put("GPS",gps);
         batch.put(row);
-        if(batch.length()>=96)flush(link);
+        if(batch.length()>=64||android.os.SystemClock.elapsedRealtime()-savedAt>=6500)flush(link);
     }
-    void flush(Link link)throws Exception{
+    synchronized void flush(Link link)throws Exception{
         if(batch.length()==0)return;
         byte[] raw=link.request("/sources",batch.toString().getBytes("UTF-8"),0,0);
         if(new JSONObject(new String(raw,"UTF-8")).getInt("stored")!=batch.length())
             throw new IOException("目录信息未保存，请再次同步");
-        batch=new JSONArray();
+        batch=new JSONArray();savedAt=android.os.SystemClock.elapsedRealtime();
     }
 }
