@@ -1,12 +1,12 @@
-# 桃夭云盘 0.2 · 手机媒体库
+# 桃夭云盘 0.3 · NAS 缩略图
 
-读取已授权的相册照片、视频和音频，在手机选择需要归档的媒体。
+手机端可浏览 NAS 图片缩略图和网格。本机没有该照片时仍能从 NAS 浏览。此版本备份配置仅为预留。
 
 ## 下载
 
-- `TaoDrive-Windows-0.2.zip` 用于Windows NAS 服务端安装。
-- `TaoDrive-0.2.apk` 用于Android 手机历史版安装。
-- `TaoDrive-source-0.2.zip` 用于查看或继续开发本版工程。
+- `TaoDrive-Windows-0.3.zip` 用于Windows NAS 服务端安装。
+- `TaoDrive-0.3.apk` 用于Android 手机历史版安装。
+- `TaoDrive-source-0.3.zip` 用于查看或继续开发本版工程。
 
 ## 安装与升级
 

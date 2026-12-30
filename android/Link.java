@@ -40,13 +40,25 @@ class Link {
  HttpsURLConnection u=(HttpsURLConnection)new URL("https://"+h+path).openConnection(Proxy.NO_PROXY);
  try{
  u.setSSLSocketFactory(factory);u.setHostnameVerifier((name,s)->{try{return pin.equals(hex(MessageDigest.getInstance("SHA-256").digest(s.getPeerCertificates()[0].getEncoded())));}catch(Exception e){return false;}});
- u.setInstanceFollowRedirects(false);u.setConnectTimeout(2500);u.setReadTimeout(180000);
+ u.setInstanceFollowRedirects(false);u.setConnectTimeout(2500);u.setReadTimeout(path.startsWith("/thumb?")?15000:180000);
  u.setRequestProperty("Authorization","Bearer "+cfg.getString(path.equals("/pair")?"pair":"key"));
  u.setRequestProperty("Accept-Encoding","identity");
  if(count>0)u.setRequestProperty("Range","bytes="+start+"-"+(start+count-1));
  if(body!=null){u.setDoOutput(true);u.setRequestMethod(path.equals("/pair")?"POST":"PUT");u.setFixedLengthStreamingMode(body.length);try(OutputStream o=u.getOutputStream()){o.write(body);}}
  int status=u.getResponseCode();if(status!=(count>0?206:200))throw new IllegalStateException("NAS HTTP "+status+(status==401||status==403?" · 请重新配对":""));
- host=h;return read(u.getInputStream());
+ host=h;
+ if(path.startsWith("/thumb?")){
+  try(InputStream in=u.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+    byte[] buf=new byte[16384];int n;
+    while((n=in.read(buf))!=-1){
+        Library.check();
+        if(out.size()+n>1048576)throw new IllegalStateException("缩略图太大");
+        out.write(buf,0,n);
+    }
+    return out.toByteArray();
+  }
+ }
+ return read(u.getInputStream());
  }catch(IOException x){last=x;}finally{u.disconnect();}
  }
  throw new IOException("直连失败 · 请检查网络与 NAS 后重试，已上传分块保留",last);
@@ -167,3 +179,4 @@ class Link {
     }
  }
 }
+

@@ -162,6 +162,10 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	base := filepath.Join(store, id)
 	file := base + ".data"
 	part := base + ".part"
+	if r.Method == "GET" && r.URL.Path == "/thumb" {
+		d.thumbnail(w, r, id, file)
+		return
+	}
 	if r.Method == "GET" && r.URL.Path == "/file" {
 		f, e := os.Open(file)
 		if e != nil {
@@ -261,6 +265,25 @@ func main() {
 	exe, e := os.Executable()
 	check(e)
 	dir := filepath.Join(filepath.Dir(exe), "TaoVault")
+	if len(os.Args) >= 2 && os.Args[1] == "--check-archive" {
+		if len(os.Args) >= 3 && os.Args[2] != "" {
+			dir = filepath.Clean(os.Args[2])
+			if !strings.EqualFold(filepath.Base(dir), "TaoVault") {
+				dir = filepath.Join(dir, "TaoVault")
+			}
+		}
+		check(audit(dir, os.Stdout))
+		return
+	}
+	if _, err := os.Stat(filepath.Join(dir, "Archive")); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, "identity.pem")); os.IsNotExist(err) {
+			entries, readErr := os.ReadDir(filepath.Join(dir, "Archive"))
+			check(readErr)
+			if len(entries) > 0 {
+				log.Fatal("Existing archive has no identity.pem. Restore the original TaoVault folder before starting.")
+			}
+		}
+	}
 	check(os.MkdirAll(filepath.Join(dir, "Archive"), 0700))
 	k := cert(dir)
 	d := &Drive{root: dir, code: token(), until: time.Now().Add(10 * time.Minute)}

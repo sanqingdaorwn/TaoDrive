@@ -189,4 +189,58 @@ public class MediaFlowTest {
         life.pause().stop().destroy();
     }
 
+
+    @Test public void nasOnlyPhotosCanBeBrowsedWithoutLocalSources()throws Exception{
+        prefs.edit().putBoolean("intro2",true).commit();
+        ActivityController<DemoMain> life=Robolectric.buildActivity(DemoMain.class).setup();
+        DemoMain a=life.get();syncUi(a);assertEquals(0,a.lib.docs.size());
+        String pin=String.format("%064x",77);
+        java.util.concurrent.atomic.AtomicInteger calls=new java.util.concurrent.atomic.AtomicInteger();
+        a.link=new Link(app,cfg.replace("test-identity",pin)){
+            @Override byte[] request(String path,byte[] data,long start,int count)throws Exception{
+                if(!path.matches("/thumb\\?id=[a-f0-9]{64}"))throw new AssertionError("unexpected full photo transfer");
+                calls.incrementAndGet();
+                int i=Integer.parseInt(path.substring(path.length()-2),16);
+                Bitmap b=Bitmap.createBitmap(240,240,Bitmap.Config.ARGB_8888);
+                Canvas c=new Canvas(b);
+                android.graphics.Paint p=new android.graphics.Paint(3);
+                int[] sky={0xFFf5bdb0,0xFF8cbacc,0xFF88b8ac,0xFFB7A3BC,0xFFF3DA9A,0xFF7fa6b4,0xFFcbdfd6,0xFFf1aa87};
+                int[] hill={0xff9a5143,0xff224464,0xff235443,0xff593a61,0xff835432,0xff23596c,0xff30695b,0xff9e4832};
+                int q=i%sky.length;
+                c.drawColor(sky[q]);p.setColor(0xfffff0cc);c.drawCircle(50+(i*49)%138,42+(i*17)%53,18+(i%4)*5,p);
+                for(int j=0;j<3;j++){
+                    android.graphics.Path line=new android.graphics.Path();
+                    line.moveTo(-15,170+13*j);line.lineTo((i*25+j*47)%200,76+(i%5)*7+j*34);line.lineTo(255,110+j*35);line.lineTo(255,245);line.lineTo(-15,245);line.close();
+                    p.setColor(hill[q]);p.setAlpha(90+j*77);c.drawPath(line,p);
+                }
+                ByteArrayOutputStream out=new ByteArrayOutputStream();b.compress(Bitmap.CompressFormat.JPEG,85,out);b.recycle();return out.toByteArray();
+            }
+        };
+        a.cloud=new ArrayList<>();
+        for(int i=0;i<32;i++){
+            org.json.JSONObject f=new org.json.JSONObject().put("ID",String.format("%064x",i+1)).put("Name","Image_"+i+".jpg").put("Size",870543).put("When",1704000000000L);
+            a.cloud.add(new Main.Cloud(f));
+        }
+        a.remote();assertTrue(a.listView instanceof GridView);
+        shot(a,"cloud",411,870);
+        awaitThumbs(a);shot(a,"cloud",411,870);
+        assertEquals(3,((GridView)a.listView).getNumColumns());
+        assertTrue(calls.get()>0);assertTrue(calls.get()<32);
+        int hits=calls.get();a.cache.evictAll();prefs.edit().putInt("cloudColumns",1).apply();a.render(false);
+        shot(a,"rows",411,870);awaitThumbs(a);shot(a,"rows",411,870);
+        assertEquals(hits,calls.get());
+        assertTrue(a.listView instanceof ListView);
+        for(int col:new int[]{2,4}){
+            prefs.edit().putInt("cloudColumns",col).apply();a.render(false);shot(a,"grid"+col,411,870);
+            assertEquals(col,((GridView)a.listView).getNumColumns());awaitThumbs(a);
+        }
+        life.pause().stop().destroy();
+    }
+    static void awaitThumbs(DemoMain a)throws Exception {
+        java.util.concurrent.CyclicBarrier barrier=new java.util.concurrent.CyclicBarrier(3);
+        for(int j=0;j<2;j++)a.thumbs.submit(()->{barrier.await(8,java.util.concurrent.TimeUnit.SECONDS);return true;});
+        barrier.await(8,java.util.concurrent.TimeUnit.SECONDS);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
 }

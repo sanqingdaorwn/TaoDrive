@@ -1,0 +1,66 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// This path returns before any network binding, key generation, or file write.
+func audit(dir string, out io.Writer) error {
+	store := filepath.Join(dir, "Archive")
+	files, e := os.ReadDir(store)
+	if e != nil {
+		return fmt.Errorf("未找到归档目录，请核对位置: %w", e)
+	}
+	for _, name := range []string{"device", "identity.pem"} {
+		if s, e := os.Stat(filepath.Join(dir, name)); e != nil || !s.Mode().IsRegular() || s.Size() == 0 {
+			return fmt.Errorf("未检测到完整配对信息，请检查 %s，未修改任何文件", name)
+		}
+	}
+	var count, failed, partial, seen int
+	var total int64
+	for _, f := range files {
+		if strings.HasSuffix(f.Name(), ".data") {
+			count++
+		}
+	}
+	fmt.Fprintf(out, "待核对原件 %d 个，逐个读取进行 SHA-256 校验。请保持服务停止。\n", count)
+	for _, f := range files {
+		name := f.Name()
+		switch filepath.Ext(name) {
+		case ".part":
+			partial++
+			continue
+		case ".json":
+			if _, err := os.Stat(filepath.Join(store, strings.TrimSuffix(name, ".json")+".data")); err != nil {
+				failed++
+				fmt.Fprintln(out, "索引缺少原件", name)
+			}
+		case ".data":
+			id := strings.TrimSuffix(name, ".data")
+			seen++
+			meta, e := os.ReadFile(filepath.Join(store, id+".json"))
+			var item Item
+			spec, err := f.Info()
+			if !valid.MatchString(id) || e != nil || err != nil || !spec.Mode().IsRegular() || json.Unmarshal(meta, &item) != nil || item.ID != id || item.Size != spec.Size() || digest(filepath.Join(store, name)) != id {
+				failed++
+				fmt.Fprintln(out, "校验失败", name)
+				continue
+			}
+			total += item.Size
+			if seen%100 == 0 {
+				fmt.Fprintf(out, "%d / %d\n", seen, count)
+			}
+		}
+	}
+	fmt.Fprintf(out, "原件 %d 个，核对通过 %.2f GiB，未完成分块 %d 个，异常 %d 项。\n", count, float64(total)/(1<<30), partial, failed)
+	if failed > 0 || count == 0 {
+		return fmt.Errorf("请停止升级并核对原服务目录，保留所有原始文件")
+	}
+	fmt.Fprintln(out, "校验通过。未写入归档，未启动服务。")
+	return nil
+}
