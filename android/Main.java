@@ -127,7 +127,7 @@ public class Main extends DriveUi {
             if(lib!=null)for(int t=0;t<4;t++)if(lib.permission[t]!=Library.access(this,t)){
                 lib=null;album=geoFilter="";render(false);break;
             }
-            scanLocal();refreshCloud(false);
+            scanLocal();refreshCloud(false);updateStorage();
         }
     }
     protected void onPause(){
@@ -135,7 +135,7 @@ public class Main extends DriveUi {
     }
     protected void onDestroy(){
         if(observing)getContentResolver().unregisterContentObserver(observer);
-        ui.removeCallbacksAndMessages(null);scanner.shutdownNow();tasks.shutdownNow();network.shutdownNow();thumbs.shutdownNow();super.onDestroy();
+        ui.removeCallbacksAndMessages(null);storageReader.shutdownNow();scanner.shutdownNow();tasks.shutdownNow();network.shutdownNow();thumbs.shutdownNow();super.onDestroy();
     }
     public void onBackPressed(){
         if(page==1&&selecting){endPicking();render(true);return;}
@@ -199,6 +199,7 @@ public class Main extends DriveUi {
         badge.setBackground(touch(online||checking?MINT:0xffffeade,18));
     }
     void go(int dest){
+        if(dest==0||dest==3)updateStorage();
         endPicking();inTrash=false;page=dest;render(false);
         if(page!=0)refreshCloud(page==1&&cloudTab&&pendingCatalog>0);
     }
@@ -335,6 +336,7 @@ public class Main extends DriveUi {
     }
     void dashboard(){
         storage(body);
+        gap(body,10);info(card(body),NAS,"NAS 存储与备份",storageDetail,v->openStorage());
         LinearLayout top=heading(body,"本机媒体");
         action(top,"重新扫描",v->{scanLocal();refreshCloud(true);toast("正在扫描本机媒体");});
         LinearLayout first=row(body);tile(first,PHOTO);tile(first,VIDEO);gap(body,10);
@@ -493,9 +495,31 @@ public class Main extends DriveUi {
     String accessText(int k){
         int a=Library.access(this,k);return a==2?"全部授权":a==1?"部分授权，点此重新选择":"未授权";
     }
+    String storageDetail="查看主盘、备份盘和任务进度";
+    final ExecutorService storageReader=Executors.newSingleThreadExecutor();
+    void updateStorage(){
+        final Link current=link;
+        if(current==null||registering)return;
+        storageReader.execute(()->{
+            String detail;
+            try{detail=Storage.summary(new JSONObject(current.get("/storage")));}
+            catch(Exception e){
+                String msg=String.valueOf(e.getMessage());
+                detail=(msg.startsWith("NAS HTTP 400")||msg.startsWith("NAS HTTP 404"))?"请升级 NAS 服务端到 0.6":"点击重新读取 NAS 存储信息";
+            }
+            final String result=detail;
+            ui.post(()->{
+                if(live()&&link==current&&!registering&&!result.equals(storageDetail)){
+                    storageDetail=result;if(visible&&(page==0||page==3))render(true);
+                }
+            });
+        });
+    }
+    void openStorage(){startActivity(new Intent(this,Storage.class));}
     void settings(){
         LinearLayout c=card(body);
         info(c,NAS,online?"P2P 直连":"连接状态",online?link.route()+" · "+link.host:checking?"连接中":networkError,v->refreshCloud(true));line(c);
+        info(c,NAS,"存储与备份",storageDetail,v->openStorage());line(c);
         info(c,LIB,"NAS 文件","在线播放、另存到手机",v->remote());line(c);
         info(c,QR,"更换配对设备","新配对会重置备份设置",v->{
             if(busy){toast("请等待当前传输完成");return;}
@@ -518,7 +542,7 @@ public class Main extends DriveUi {
             });line(m);
         }
         info(m,KEY,"系统权限设置","管理媒体授权和相机权限",v->systemSettings());
-        gap(body,15);txt(body,"桃夭云盘 0.5  ·  仅直连，无中继",13,MUTED);
+        gap(body,15);txt(body,"桃夭云盘 0.6  ·  仅直连，无中继",13,MUTED);
         gap(body,8);report=txt(body,status,13,GREEN);
     }
     void remote(){cloudTab=true;filter=-1;album=geoFilter="";go(1);}
@@ -533,7 +557,7 @@ public class Main extends DriveUi {
                 ui.post(()->{
                     if(!live())return;
                     schedule(false);lib=null;online=false;oldNas=false;checking=false;requestGeneration++;epoch++;
-                    cloud=trash=Collections.emptyList();inTrash=supportsTrash=false;endPicking();status="";page=0;album="";filter=-1;cloudTab=false;open();
+                    storageDetail="查看主盘、备份盘和任务进度";cloud=trash=Collections.emptyList();inTrash=supportsTrash=false;endPicking();status="";page=0;album="";filter=-1;cloudTab=false;open();
                 });
                 return "";
             },false);

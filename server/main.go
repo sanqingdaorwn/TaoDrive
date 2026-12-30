@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"taodrive/internal/storage"
 	"time"
 )
 
@@ -36,6 +37,7 @@ type Item struct {
 	When int64
 }
 type Drive struct {
+	storage    *storage.Manager
 	root, code string
 	until      time.Time
 	mu         sync.Mutex
@@ -129,6 +131,10 @@ func digest(path string) string {
 func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !d.auth(w, r) {
+		return
+	}
+	if r.URL.Path == "/storage" && d.storage != nil {
+		d.storage.ServeHTTP(w, r)
 		return
 	}
 	if r.Method == "POST" && (r.URL.Path == "/trash" || r.URL.Path == "/restore") {
@@ -318,6 +324,17 @@ func main() {
 	check(os.MkdirAll(filepath.Join(dir, "Trash"), 0700))
 	d.sweepTrash(true)
 	go d.maintainTrash()
+	d.storage = storage.Start(dir, func(lock bool) {
+		if lock {
+			d.upload.Lock()
+			d.bins.Lock()
+			d.mu.Lock()
+		} else {
+			d.mu.Unlock()
+			d.bins.Unlock()
+			d.upload.Unlock()
+		}
+	})
 	ips, _ := net.Interfaces()
 	var lan, v6 []string
 	for _, i := range ips {

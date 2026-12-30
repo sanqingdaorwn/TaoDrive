@@ -1,0 +1,421 @@
+package storage
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+type task struct {
+	Running                      bool
+	Kind, Stage, Note            string
+	Started, Bytes, Total, Speed int64
+	Count, Pending, Done         int
+}
+type entry struct {
+	At         int64
+	Kind, Text string
+	OK         bool
+}
+type history struct {
+	Serial, Vault string
+	Last, Next    int64
+	Records       []entry
+	LastCount     int
+}
+type Manager struct {
+	sync.Mutex
+	ops         sync.Mutex
+	freeze      func(bool)
+	settings    config
+	stats       task
+	log         history
+	copyStart   time.Time
+	lastRequest string
+	cache       []volume
+	scanned     time.Time
+	warning     string
+}
+type command struct {
+	Action, Letter, Serial, Version, Clock, Request string
+	Hours                                           int
+	IDs                                             []string
+}
+
+func Start(dir string, lock func(bool)) *Manager {
+	home = filepath.Dir(dir)
+	if p, e := filepath.EvalSymlinks(home); e == nil {
+		home = p
+	}
+	vault = join(home, "TaoVault")
+	configPath = join(home, "TaoBackup.json")
+	m := &Manager{freeze: lock}
+	c, e := readConfig()
+	if e == nil {
+		m.settings = c
+		if b, e := loadFile(join(home, "TaoBackup-state.json")); e == nil {
+			var h history
+			if json.Unmarshal(b, &h) == nil && h.Serial == c.Serial && h.Vault == c.Vault {
+				m.log = h
+			}
+		}
+		if !validPlan(c.Hours, c.Clock) {
+			m.settings.Hours = 0
+			m.warning = "时间设置无效，请重新设置备份频率"
+		}
+		if m.log.Next == 0 || m.settings.Hours == 0 {
+			m.reschedule()
+		}
+	} else if _, e := os.Stat(configPath); !os.IsNotExist(e) {
+		m.warning = "读取备份配置失败，请核对后重新选盘"
+	}
+	go m.ticker()
+	return m
+}
+func validPlan(h int, clock string) bool {
+	if h == 0 || h == 1 || h == 6 {
+		return true
+	}
+	_, err := time.Parse("15:04", clock)
+	return h == 24 && err == nil
+}
+func (m *Manager) reschedule() {
+	c := m.settings
+	m.log.Next = 0
+	now := time.Now()
+	switch c.Hours {
+	case 1, 6:
+		m.log.Next = now.Add(time.Duration(c.Hours) * time.Hour).UnixMilli()
+	case 24:
+		t, e := time.Parse("15:04", c.Clock)
+		if e != nil {
+			return
+		}
+		next := time.Date(now.Year(), now.Month(), now.Day(), t.Hour(), t.Minute(), 0, 0, now.Location())
+		if !next.After(now) {
+			next = next.AddDate(0, 0, 1)
+		}
+		m.log.Next = next.UnixMilli()
+	}
+}
+func (m *Manager) saveLog() {
+	m.log.Serial = m.settings.Serial
+	m.log.Vault = m.settings.Vault
+	b, _ := json.Marshal(m.log)
+	if e := atomic(join(home, "TaoBackup-state.json"), bytes.NewReader(b), "", true); e != nil {
+		m.warning = "无法保存任务记录，请检查服务目录写入权限"
+	}
+}
+func (m *Manager) ticker() {
+	t := time.NewTicker(15 * time.Second)
+	defer t.Stop()
+	for now := range t.C {
+		m.Lock()
+		due := m.log.Next > 0 && now.UnixMilli() >= m.log.Next && !m.stats.Running
+		m.Unlock()
+		if due {
+			m.ops.Lock()
+			m.Lock()
+			if m.log.Next > 0 && now.UnixMilli() >= m.log.Next && !m.stats.Running {
+				m.launch(command{Action: "auto"})
+			}
+			m.Unlock()
+			m.ops.Unlock()
+		}
+	}
+}
+func (m *Manager) plan(total, pending int, size int64) {
+	m.Lock()
+	defer m.Unlock()
+	m.stats.Count = total
+	m.stats.Pending = pending
+	m.stats.Total = size
+	m.copyStart = time.Now()
+	m.stats.Stage = "正在复制"
+	if pending == 0 {
+		m.stats.Stage = "正在保存版本"
+	}
+}
+func (m *Manager) Write(b []byte) (int, error) {
+	m.Lock()
+	m.stats.Bytes += int64(len(b))
+	if d := time.Since(m.copyStart); d >= time.Second {
+		m.stats.Speed = int64(float64(m.stats.Bytes) / d.Seconds())
+	}
+	m.Unlock()
+	return len(b), nil
+}
+func (m *Manager) finishedFile() {
+	m.Lock()
+	defer m.Unlock()
+	m.stats.Done++
+	if m.stats.Done == m.stats.Pending {
+		m.stats.Stage = "正在保存索引"
+	}
+}
+func (m *Manager) note(s string) { m.Lock(); m.stats.Note = s; m.Unlock() }
+func (m *Manager) launch(q command) {
+	c := m.settings
+	kind := "手动备份"
+	if q.Action == "auto" {
+		kind = "自动备份"
+	}
+	if q.Action == "restore" {
+		kind = "恢复副本"
+	}
+	m.stats = task{Running: true, Kind: kind, Stage: "正在核对磁盘与原件", Started: time.Now().UnixMilli()}
+	go func() {
+		err := m.run(c, q)
+		m.Lock()
+		defer m.Unlock()
+		m.scanned = time.Time{}
+		s := &m.stats
+		s.Running = false
+		now := time.Now().UnixMilli()
+		s.Stage = "已完成"
+		if err != nil {
+			s.Stage = "未完成"
+			s.Note = err.Error()
+		} else if q.Action != "restore" {
+			m.log.Last = now
+			m.log.LastCount = s.Count
+			s.Note = fmt.Sprintf("共 %d 个，新增 %d 个 · %s", s.Count, s.Done, s.Note)
+		}
+		if q.Action != "restore" && (q.Action == "auto" || m.settings.Hours != 24) {
+			m.reschedule()
+		}
+		m.log.Records = append([]entry{{now, s.Kind, s.Note, err == nil}}, m.log.Records...)
+		if len(m.log.Records) > 50 {
+			m.log.Records = m.log.Records[:50]
+		}
+		m.saveLog()
+		fmt.Println("TaoDrive", kind, s.Stage, s.Note)
+	}()
+}
+func repoPaths(c config, all []volume) (string, string, error) {
+	_, path, err := dest(c, all)
+	if err != nil {
+		return "", "", err
+	}
+	versions, objects := join(path, "Snapshots"), join(path, "Objects")
+	for _, p := range []string{filepath.Dir(path), path, versions, objects} {
+		if e := folder(p, false); e != nil {
+			return "", "", fmt.Errorf("尚无可读取的备份，或备份目录不可用")
+		}
+	}
+	return versions, objects, nil
+}
+func (m *Manager) run(c config, q command) error {
+	all, e := diskList()
+	if e != nil {
+		return e
+	}
+	if q.Action != "restore" {
+		return m.backup(c, all)
+	}
+	versions, objects, e := repoPaths(c, all)
+	if e != nil {
+		return e
+	}
+	s, e := unpack(join(versions, q.Version), c.Vault)
+	if e != nil {
+		return e
+	}
+	dst, e := lookup(all, letter(home))
+	if e != nil {
+		return e
+	}
+	if len(q.IDs) > 0 {
+		return m.recoverFiles(s, objects, dst, q.IDs)
+	}
+	return m.restore(s, objects, dst)
+}
+func (m *Manager) volumes(force bool) ([]volume, error) {
+	m.Lock()
+	cache, age := m.cache, time.Since(m.scanned)
+	m.Unlock()
+	if !force && len(cache) > 0 && age < 25*time.Second {
+		return cache, nil
+	}
+	all, e := diskList()
+	if e == nil {
+		m.Lock()
+		m.cache = all
+		m.scanned = time.Now()
+		m.Unlock()
+	}
+	return all, e
+}
+func (m *Manager) status(force bool) map[string]any {
+	all, e := m.volumes(force)
+	m.Lock()
+	defer m.Unlock()
+	c := m.settings
+	out := map[string]any{"Letter": c.Letter, "Serial": c.Serial, "Hours": c.Hours, "Clock": c.Clock, "Task": m.stats, "Log": m.log, "Warning": m.warning}
+	if e != nil {
+		out["Warning"] = e.Error()
+		return out
+	}
+	src, id, e := source(all)
+	if e != nil {
+		out["Warning"] = e.Error()
+		return out
+	}
+	out["Main"] = src
+	if src.Disk < 0 {
+		out["Warning"] = "主盘编号未知，暂时仅显示容量。请检查 Windows 磁盘管理"
+	}
+	choices := []volume{}
+	for _, v := range all {
+		if src.Disk >= 0 && v.Disk >= 0 && v.Disk != src.Disk && v.Serial != src.Serial && v.Size > 0 && (v.Format == "NTFS" || v.Format == "exFAT" || v.Format == "ReFS") {
+			choices = append(choices, v)
+		}
+	}
+	out["Choices"] = choices
+	if c.Letter != "" {
+		if v, _, e := dest(c, all); e == nil && c.Vault == id {
+			out["Target"] = v
+		} else if e != nil {
+			out["Warning"] = e.Error()
+		}
+	}
+	return out
+}
+func (m *Manager) act(q command) error {
+	m.Lock()
+	if q.Request != "" && q.Request == m.lastRequest {
+		m.Unlock()
+		return nil
+	}
+	if m.stats.Running {
+		m.Unlock()
+		return fmt.Errorf("已有任务运行中，请等待完成")
+	}
+	c := m.settings
+	m.Unlock()
+	if q.Request == "" || len(q.Request) > 80 {
+		return fmt.Errorf("无效的任务编号")
+	}
+	switch q.Action {
+	case "choose":
+		all, e := m.volumes(true)
+		if e != nil {
+			return e
+		}
+		_, id, e := source(all)
+		if e != nil {
+			return e
+		}
+		v, e := lookup(all, q.Letter)
+		if e != nil || v.Serial != q.Serial {
+			return fmt.Errorf("磁盘信息已改变，请刷新后重新选择")
+		}
+		c = config{Letter: v.Letter, Serial: v.Serial, Vault: id}
+		if _, _, e = dest(c, all); e != nil {
+			return e
+		}
+	case "schedule", "backup", "restore":
+		if c.Serial == "" || c.Serial != q.Serial || c.Letter != q.Letter {
+			return fmt.Errorf("请刷新并确认当前备份盘")
+		}
+		if q.Action == "schedule" {
+			if !validPlan(q.Hours, q.Clock) {
+				return fmt.Errorf("无效的备份频率")
+			}
+			c.Hours = q.Hours
+			c.Clock = q.Clock
+		}
+		if q.Action == "restore" {
+			if !stampPattern.MatchString(q.Version) {
+				return fmt.Errorf("版本编号无效")
+			}
+			for _, id := range q.IDs {
+				if !fileID.MatchString(id) {
+					return fmt.Errorf("原件编号无效")
+				}
+			}
+		}
+	default:
+		return fmt.Errorf("未知操作")
+	}
+	m.Lock()
+	defer m.Unlock()
+	if q.Action == "choose" || q.Action == "schedule" {
+		b, _ := json.MarshalIndent(c, "", "  ")
+		if e := atomic(configPath, bytes.NewReader(b), "", true); e != nil {
+			return fmt.Errorf("无法保存设置，请检查程序目录写入权限")
+		}
+		if m.settings.Serial != c.Serial || m.settings.Vault != c.Vault {
+			m.log = history{}
+			m.stats = task{}
+		}
+		m.settings = c
+		m.warning = ""
+		m.reschedule()
+		m.saveLog()
+	} else {
+		m.launch(q)
+	}
+	m.lastRequest = q.Request
+	return nil
+}
+func (m *Manager) api(r *http.Request) (any, error) {
+	m.ops.Lock()
+	defer m.ops.Unlock()
+	if r.Method == "POST" {
+		var q command
+		b, e := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+		if e != nil || len(b) >= 2<<20 || json.Unmarshal(b, &q) != nil {
+			return nil, fmt.Errorf("请求无效或选择过多")
+		}
+		if e = m.act(q); e != nil {
+			return nil, e
+		}
+	} else if r.Method != "GET" {
+		return nil, fmt.Errorf("不支持的请求")
+	}
+	query := r.URL.Query()
+	if query.Get("versions") == "1" {
+		all, e := m.volumes(true)
+		if e != nil {
+			return nil, e
+		}
+		m.Lock()
+		c := m.settings
+		m.Unlock()
+		dir, _, e := repoPaths(c, all)
+		if e != nil {
+			return nil, e
+		}
+		if name := query.Get("name"); name != "" {
+			if !stampPattern.MatchString(name) {
+				return nil, fmt.Errorf("无效版本")
+			}
+			s, e := unpack(join(dir, name), c.Vault)
+			if e != nil {
+				return nil, e
+			}
+			return map[string]any{"Items": s.items}, nil
+		}
+		versions, e := names(dir, stampPattern)
+		if e != nil {
+			return nil, e
+		}
+		return map[string]any{"Versions": versions}, nil
+	}
+	return m.status(query.Get("refresh") == "1"), nil
+}
+func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	data, e := m.api(r)
+	if e != nil {
+		data = map[string]string{"Error": e.Error()}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(data)
+}

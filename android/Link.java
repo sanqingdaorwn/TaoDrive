@@ -101,7 +101,7 @@ class Link {
             u=connect(h,path);
             if(count>0)u.setRequestProperty("Range","bytes="+start+"-"+(start+count-1));
             if(body!=null){
-                u.setDoOutput(true);u.setRequestMethod((path.equals("/pair")||path.equals("/sources")||path.equals("/trash")||path.equals("/restore"))?"POST":"PUT");
+                u.setDoOutput(true);u.setRequestMethod((path.equals("/pair")||path.equals("/sources")||path.equals("/trash")||path.equals("/restore")||path.equals("/storage"))?"POST":"PUT");
                 u.setFixedLengthStreamingMode(body.length);
                 try(OutputStream o=u.getOutputStream()){o.write(body);}
             }

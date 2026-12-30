@@ -1,12 +1,12 @@
-# 桃夭云盘 0.5 · 回收站与批量管理
+# 桃夭云盘 0.6 · 存储与备份
 
-NAS 归档支持多选和移入专用回收站，可在 30 天保留期内恢复。
+管理主存储和备份位置，查看容量、备份任务与可用版本。
 
 ## 下载
 
-- `TaoDrive-Windows-0.5.zip` 用于Windows NAS 服务端安装。
-- `TaoDrive-0.5.apk` 用于Android 手机历史版安装。
-- `TaoDrive-source-0.5.zip` 用于查看或继续开发本版工程。
+- `TaoDrive-Windows-0.6.zip` 用于Windows NAS 服务端安装。
+- `TaoDrive-0.6.apk` 用于Android 手机历史版安装。
+- `TaoDrive-source-0.6.zip` 用于查看或继续开发本版工程。
 
 ## 安装与升级
 
