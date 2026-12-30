@@ -198,9 +198,9 @@ func (m *Manager) backup(c config, all []volume) error {
 	if sum(s.meta["identity.pem"])[:16] != c.Vault {
 		return fmt.Errorf("归档身份已变化，请停止操作并核对原库")
 	}
-	return m.saveSnapshot(s, v, objects, versions, vault)
+	return m.saveSnapshot(s, v, objects, versions, vault, m)
 }
-func (m *Manager) saveSnapshot(s snapshot, v volume, objects, versions, baseDir string) error {
+func (m *Manager) saveSnapshot(s snapshot, v volume, objects, versions, baseDir string, guard *Manager) error {
 	b, e := s.pack()
 	if e != nil {
 		return e
@@ -208,6 +208,9 @@ func (m *Manager) saveSnapshot(s snapshot, v volume, objects, versions, baseDir 
 	var todo []string
 	var total, need int64
 	for id, m := range s.items {
+		if err := guard.backupPermit(); err != nil {
+			return err
+		}
 		st, err := regular(pool.Path(join(baseDir, s.base(id)+".data")))
 		if err != nil {
 			return err
@@ -236,7 +239,7 @@ func (m *Manager) saveSnapshot(s snapshot, v volume, objects, versions, baseDir 
 	m.plan(len(s.items), len(todo), need)
 	var n int64
 	for i, id := range todo {
-		if e = m.copyData(pool.Path(join(baseDir, s.base(id)+".data")), join(objects, id+".data"), id); e != nil {
+		if e = m.copyData(pool.Path(join(baseDir, s.base(id)+".data")), join(objects, id+".data"), id, guard); e != nil {
 			return e
 		}
 		m.finishedFile()
@@ -244,6 +247,9 @@ func (m *Manager) saveSnapshot(s snapshot, v volume, objects, versions, baseDir 
 		if i%50 == 0 || i+1 == len(todo) || s.items[id].Size > 64<<20 {
 			fmt.Printf("已复制 %d/%d  %.2f GiB\n", i+1, len(todo), gi(n))
 		}
+	}
+	if err := guard.backupPermit(); err != nil {
+		return err
 	}
 	files, e := names(versions, stampPattern)
 	if e != nil {
@@ -261,6 +267,9 @@ func (m *Manager) saveSnapshot(s snapshot, v volume, objects, versions, baseDir 
 		}
 	}
 	name := time.Now().Format("20060102-150405") + "-" + sig + ".zip"
+	if err := guard.backupPermit(); err != nil {
+		return err
+	}
 	if e = atomic(join(versions, name), bytes.NewReader(b), "", false); e != nil {
 		return e
 	}

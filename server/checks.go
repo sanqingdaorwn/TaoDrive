@@ -24,21 +24,22 @@ type checkInfo struct {
 	Run, Status, Note                                               string
 	Total, Done, Safe, Single, Failed, Skipped, Unavailable, Reused int
 	Started, Finished                                               int64
-	Full                                                            bool
+	Full, Protected                                                 bool
 }
 type checkFile struct {
 	checkInfo
-	Rows []storage.ReviewRow
+	Rows    []storage.ReviewRow
+	History []storage.ReviewRow `json:",omitempty"`
 }
 type replicaJob struct {
-	mu          sync.Mutex
-	disk        sync.Mutex
-	state       checkFile
-	dir, member string
-	owner       *storage.Manager
-	auditing    bool
-	active      bool
-	stopping    bool
+	mu                 sync.Mutex
+	disk               sync.Mutex
+	state              checkFile
+	dir, member, epoch string
+	owner              *storage.Manager
+	auditing           bool
+	active             bool
+	stopping           bool
 }
 
 var heavyRequests atomic.Int32
@@ -49,6 +50,7 @@ var closing atomic.Bool
 func (j *replicaJob) file() string { return filepath.Join(j.dir, "Catalog", "CopyCheck-v1.json") }
 func (d *Drive) initCheck(owner *storage.Manager) {
 	j := &d.check
+	j.epoch = token()
 	j.dir = d.root
 	j.member = d.memberID
 	j.owner = owner
@@ -59,6 +61,9 @@ func (d *Drive) initCheck(owner *storage.Manager) {
 	}
 	raw, e := os.ReadFile(j.file())
 	if os.IsNotExist(e) {
+		if j.member == "" {
+			mergeReport(j.dir, &j.state)
+		}
 		return
 	}
 	var last checkFile
@@ -66,26 +71,11 @@ func (d *Drive) initCheck(owner *storage.Manager) {
 		j.state.Note = "上次的进度无法读取，请重新检查"
 		return
 	}
-	// 0.9.4 did not distinguish the two sides. Only recover a more
-	// specific diagnosis when the earlier report explicitly named that item.
-	if j.member == "" && last.Failed > 0 && last.OriginalErrors+last.BackupErrors == 0 {
-		if b, err := os.ReadFile(filepath.Join(j.dir, "Integrity.txt")); err == nil {
-			failed := map[string]bool{}
-			for _, line := range strings.Split(string(b), "\n") {
-				if strings.Contains(line, "在库文件的备份 · ") {
-					fields := strings.Fields(line)
-					if len(fields) > 0 {
-						failed[fields[len(fields)-1]] = true
-					}
-				}
-			}
-			for i, row := range last.Rows {
-				if row.State == "error" && failed[row.ID] {
-					last.Rows[i].State = "backup_error"
-					last.BackupErrors++
-				}
-			}
-		}
+	if j.member == "" {
+		mergeReport(j.dir, &last)
+	}
+	if last.Status == "failed" && (strings.Contains(last.Note, "硬盘告警") || strings.Contains(last.Note, "检测到硬盘故障")) {
+		last.Protected = true
 	}
 	j.state = last
 	if last.Status == "running" {
@@ -100,10 +90,12 @@ func (d *Drive) initCheck(owner *storage.Manager) {
 					if h.At == 0 {
 						continue
 					}
-					if h.Risk {
-						return
+					if h.Hold {
+						continue
 					}
-					_ = j.command("resume", last.Run)
+					if j.info().Status == "paused" {
+						_ = j.command("resume", last.Run)
+					}
 					return
 				}
 			}()
@@ -127,7 +119,7 @@ func (j *replicaJob) save() error {
 func (j *replicaJob) command(op, run string) error {
 	if j.owner != nil && op != "pause" && op != "cancel" {
 		h := j.owner.Health()
-		if h.Risk || h.At == 0 {
+		if h.Hold || h.At == 0 {
 			return errors.New(h.Warning)
 		}
 	}
@@ -182,10 +174,11 @@ func (j *replicaJob) command(op, run string) error {
 	if op == "resume" {
 		// Retain the last durable checkpoint until the new work list is ready.
 		j.state.Status = "running"
+		j.state.Protected = false
 		j.state.Finished = 0
 		j.state.Note = "正在核对上次进度"
 	} else {
-		j.state = checkFile{checkInfo: checkInfo{Run: token(), Status: "running", Started: started, Full: full, Note: "正在读取归档和备份索引"}}
+		j.state = checkFile{History: carryHistory(prior), checkInfo: checkInfo{Run: token(), Status: "running", Started: started, Full: full, Note: "正在读取归档和备份索引"}}
 	}
 	j.active = true
 	j.mu.Unlock()
@@ -258,9 +251,14 @@ func (j *replicaJob) worker(prior checkFile, resume bool) {
 		j.mu.Unlock()
 	}()
 	fail := func(note string) {
+		held := j.owner != nil && j.owner.Health().Hold
+		if held {
+			note = "磁盘保护，已保留进度。保护解除后自动续查"
+		}
 		j.mu.Lock()
 		defer j.mu.Unlock()
 		if j.state.Status == "running" {
+			j.state.Protected = held
 			j.state.Status = "failed"
 			j.state.Note = note
 		}
@@ -288,9 +286,13 @@ func (j *replicaJob) worker(prior checkFile, resume bool) {
 	if !j.proceed() {
 		return
 	}
+	if j.owner != nil && j.owner.Health().Hold {
+		fail("磁盘保护，已保留进度")
+		return
+	}
 	src := j.owner.Review(j.member)
 	src.Repairing = func(id string) { j.mu.Lock(); j.state.Repairing = id; j.mu.Unlock() }
-	rebuilt := checkFile{checkInfo: checkInfo{Run: info.Run, Status: "running", Started: info.Started, Full: info.Full, Total: len(ids), Note: src.Note}}
+	rebuilt := checkFile{History: j.historyForRestart(prior, resume, ids), checkInfo: checkInfo{Run: info.Run, Status: "running", Started: info.Started, Full: info.Full, Total: len(ids), Note: src.Note}}
 	if resume {
 		rebuilt.Run = token()
 		// Validate metadata before publishing a new cursor. A pause or power
@@ -298,6 +300,10 @@ func (j *replicaJob) worker(prior checkFile, resume bool) {
 		pending := make([]string, 0, len(ids))
 		for _, id := range ids {
 			if !j.proceed() {
+				return
+			}
+			if j.owner != nil && j.owner.Health().Hold {
+				fail("磁盘保护，已保留进度")
 				return
 			}
 			if old, ok := previous[id]; ok {
@@ -327,7 +333,7 @@ func (j *replicaJob) worker(prior checkFile, resume bool) {
 		if !j.proceed() {
 			return false
 		}
-		if j.owner != nil && j.owner.Health().Risk {
+		if j.owner != nil && j.owner.Health().Hold {
 			fail("检测到硬盘故障，检查已停止")
 			return false
 		}
@@ -353,7 +359,7 @@ func (j *replicaJob) worker(prior checkFile, resume bool) {
 		if heavyRequests.Load() > 0 {
 			time.Sleep(8 * time.Millisecond)
 		}
-		if j.owner != nil && j.owner.Health().Risk {
+		if j.owner != nil && j.owner.Health().Hold {
 			<-reviewSlots
 			fail("硬盘告警，任务已停止")
 			return
@@ -371,6 +377,10 @@ func (j *replicaJob) worker(prior checkFile, resume bool) {
 		j.state.Current = ""
 		j.state.appendRow(row, reused)
 		j.mu.Unlock()
+		if j.owner != nil && j.owner.Health().Hold {
+			fail("检测到硬盘故障，检查已停止")
+			return
+		}
 		if (i+1)%max(64, len(ids)/40) == 0 || time.Since(last) > 4*time.Second {
 			if j.save() != nil {
 				fail("保存进度失败，请检查硬盘后继续")
@@ -405,10 +415,16 @@ func (j *replicaJob) serve(w http.ResponseWriter, r *http.Request) {
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	j.mu.Lock()
 	s := j.state
-	if q.Get("run") != s.Run || offset < 0 || offset > s.Done {
+	past := 0
+	timeline := q.Get("view") == "timeline"
+	if timeline {
+		past = len(s.History)
+	}
+	count := s.Done + past
+	if q.Get("run") != s.Run || offset < 0 || offset > count || timeline && q.Get("epoch") != j.epoch {
 		offset = 0
 	}
-	end := min(s.Done, offset+384)
+	end := min(count, offset+384)
 	// Never hold the job lock while sending a page over the network.
 	j.mu.Unlock()
 	type visible struct {
@@ -416,7 +432,13 @@ func (j *replicaJob) serve(w http.ResponseWriter, r *http.Request) {
 		At        int64
 	}
 	rows := make([]visible, 0, end-offset)
-	for _, x := range s.Rows[offset:end] {
+	for i := offset; i < end; i++ {
+		if i < past {
+			x := s.History[i]
+			rows = append(rows, visible{x.ID, "past_" + x.State, x.At})
+			continue
+		}
+		x := s.Rows[i-past]
 		rows = append(rows, visible{x.ID, x.State, x.At})
 	}
 	health := j.owner.Health()
@@ -428,10 +450,11 @@ func (j *replicaJob) serve(w http.ResponseWriter, r *http.Request) {
 	send(w, struct {
 		DiskHealth storage.DiskReport
 		checkInfo
-		Rows         []visible
-		Offset, Next int
-		Now          int64
-	}{health, s.checkInfo, rows, offset, end, time.Now().UnixMilli()})
+		Rows                         []visible
+		Offset, Next, Count, History int
+		Epoch                        string
+		Now                          int64
+	}{health, s.checkInfo, rows, offset, end, count, past, j.epoch, time.Now().UnixMilli()})
 }
 
 func (a *accounts) checkpointJobs() {
@@ -463,7 +486,7 @@ func (d *Drive) autoReview() {
 	for !closing.Load() {
 		time.Sleep(time.Minute)
 		h := d.storage.Health()
-		if h.At == 0 || h.Risk || d.storage.Active() || d.stats.busy.Load() {
+		if h.At == 0 || h.Hold || d.storage.Active() || d.stats.busy.Load() {
 			continue
 		}
 		d.users.RLock()
@@ -478,6 +501,10 @@ func (d *Drive) autoReview() {
 			j := &user.check
 			s := j.info()
 			if s.Status == "paused" || s.Status == "running" {
+				continue
+			}
+			if s.Protected && s.Status == "failed" {
+				_ = j.command("resume", s.Run)
 				continue
 			}
 			last := d.storage.LastBackup(j.member)

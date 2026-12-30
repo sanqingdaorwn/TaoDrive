@@ -21,9 +21,10 @@ type DiskSignal struct {
 	Known, Alarm                             bool
 }
 type DiskReport struct {
-	At                        int64
-	Main, Target, Warning     string
-	Risk, Allowed, TargetRisk bool
+	At                            int64
+	Main, Target, Warning         string
+	Risk, Allowed, TargetRisk     bool
+	Hold, TargetOffline, MainRisk bool
 }
 type monitorState struct {
 	sync.RWMutex
@@ -73,12 +74,13 @@ func (m *Manager) Health() DiskReport {
 	defer m.health.RUnlock()
 	r := m.health.report
 	if serial != m.health.serial || r.At == 0 {
-		return DiskReport{Warning: "正在读取磁盘健康信息，暂不可释放空间"}
+		return DiskReport{Hold: true, Warning: "正在读取磁盘健康信息，暂不可释放空间"}
 	}
-	if time.Since(time.UnixMilli(r.At)) > 12*time.Minute {
+	if age := time.Since(time.UnixMilli(r.At)); age > 12*time.Minute || age < 0 {
+		r.Hold = true
 		r.Allowed = false
 		if !r.Risk {
-			r.Warning = "硬盘健康数据已过期，暂停修复和清理"
+			r.Warning = "磁盘健康数据已过期，暂停备份、核验、修复和清理"
 		}
 	}
 	return r
@@ -167,13 +169,21 @@ func (m *Manager) refreshHealth() {
 			out.Main += "\n扩展盘离线"
 		}
 	}
+	out.MainRisk = out.Risk
+	// Remember confirmed faults even if the volume is temporarily absent.
+	// A missing volume must never clear an existing alarm or start a new job.
+	marker := join(vault, "Catalog", "BackupAlert-v1.txt")
+	old, readErr := loadFile(marker)
+	knownFault := c.Serial != "" && strings.TrimSpace(string(old)) == c.Serial
+	if readErr != nil && !os.IsNotExist(readErr) && c.Serial != "" {
+		out.Hold = true
+		out.Warning = "无法读取备份盘风险记录，已暂停相关任务"
+	}
 	if c.Letter == "" {
 		out.Target = "尚未选择备份盘"
 	} else if v, e := lookup(all, c.Letter); e == nil && v.Serial == c.Serial {
 		out.Target, out.TargetRisk, backupOK = describe(v)
 		// Bind legacy CRC evidence once to the configured volume, not a drive letter.
-		marker := join(vault, "Catalog", "BackupAlert-v1.txt")
-		old, readErr := loadFile(marker)
 		if os.IsNotExist(readErr) {
 			evidence := "none"
 			if report, err := loadFile(join(vault, "Integrity.txt")); err == nil {
@@ -203,20 +213,32 @@ func (m *Manager) refreshHealth() {
 			out.Target = c.Letter + " 盘 · 曾发生存储读取故障，请更换备份盘"
 		}
 	} else {
+		out.TargetOffline = true
+		out.Hold = true
 		out.Target = "备份盘离线或卷标识已改变"
+		out.Warning = "等原备份盘重新上线或选择新盘，已保留核验进度"
 	}
 	m.health.Lock()
-	if m.health.lastFault == c.Serial && c.Serial != "" {
+	if knownFault || (m.health.lastFault == c.Serial && c.Serial != "") {
+		if !out.TargetRisk {
+			if out.TargetOffline {
+				out.Target += " · 该卷曾出现读取故障"
+			} else {
+				out.Target = c.Letter + " 盘 · 曾发生读取故障，请更换备份盘"
+			}
+		}
 		out.TargetRisk = true
+		m.health.lastFault = c.Serial
 	}
 	out.Risk = out.Risk || out.TargetRisk
-	out.Allowed = mainOK && backupOK && !out.Risk
+	out.Hold = out.Hold || out.Risk
+	out.Allowed = mainOK && backupOK && !out.Hold
 	if out.Risk {
 		out.Warning = "硬盘风险 · 暂停自动核验、修复和手机清理"
 		if out.TargetRisk {
 			out.Warning += "。已阻止向风险盘备份，请更换独立硬盘"
 		}
-	} else if !out.Allowed && c.Serial != "" {
+	} else if !out.Allowed && c.Serial != "" && !out.Hold {
 		out.Warning = "健康信息不足，暂不自动修复或释放空间"
 	}
 	m.health.report = out
@@ -239,10 +261,21 @@ func (m *Manager) fault(serial string) {
 		return
 	}
 	m.health.lastFault = serial
+	m.health.report.Hold = true
 	m.health.report.Risk = true
 	m.health.report.TargetRisk = true
 	m.health.report.Allowed = false
-	m.health.report.Warning = "备份盘读取错误 · 已暂停自动核验、修复与手机清理"
+	m.health.report.Warning = "备份盘读取错误 · 已暂停新备份、自动核验、修复与手机清理"
 	m.health.report.Target = "备份盘出现读取错误，请检查硬盘"
 	_ = atomic(join(vault, "Catalog", "BackupAlert-v1.txt"), strings.NewReader(serial), "", true)
+}
+
+// Hold applies to new work as well as running backup operations.
+// Explicit recovery to a separate directory does not use this path.
+func (m *Manager) backupPermit() error {
+	h := m.Health()
+	if h.Hold || h.At == 0 {
+		return fmt.Errorf("备份已暂停 · %s", h.Warning)
+	}
+	return nil
 }

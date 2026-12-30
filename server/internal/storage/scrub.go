@@ -91,6 +91,9 @@ func (m *Manager) CheckObjects(progress func(int), report func(ObjectIssue)) (re
 		}
 		return result, nil
 	}
+	if h := m.Health(); h.Hold {
+		return result, fmt.Errorf("检查暂停 · %s", h.Warning)
+	}
 	result.Enabled = true
 	vs, e := m.volumes(true)
 	if e != nil {
@@ -123,7 +126,7 @@ func (m *Manager) CheckObjects(progress func(int), report func(ObjectIssue)) (re
 		progress(result.Checked)
 		path := join(objects, id+".data")
 		reason, retry := inspectObject(path, id, item.Size)
-		if retry {
+		if retry && !readFault(reason) && !m.Health().Hold {
 			time.Sleep(100 * time.Millisecond)
 			reason, _ = inspectObject(path, id, item.Size)
 			if reason == "" {
@@ -133,7 +136,7 @@ func (m *Manager) CheckObjects(progress func(int), report func(ObjectIssue)) (re
 		if latest && snap.base(id) == "Archive/"+id {
 			result.Current[id] = reason == ""
 		}
-		if strings.Contains(strings.ToLower(reason), "cyclic redundancy") || strings.Contains(reason, "循环冗余") {
+		if readFault(reason) {
 			m.fault(c.Serial)
 		}
 		if reason != "" {
@@ -146,7 +149,7 @@ func (m *Manager) CheckObjects(progress func(int), report func(ObjectIssue)) (re
 	for _, row := range rows {
 		id, ok := strings.CutSuffix(row.Name(), ".data")
 		if ok && fileID.MatchString(id) {
-			if m.Health().Risk {
+			if m.Health().Hold {
 				return result, fmt.Errorf("已检测到硬盘风险，终止读取")
 			}
 			check(id)
@@ -154,6 +157,9 @@ func (m *Manager) CheckObjects(progress func(int), report func(ObjectIssue)) (re
 	}
 	// Objects still referenced by the newest snapshot but absent on disk.
 	for id := range snap.items {
+		if m.Health().Hold {
+			return result, fmt.Errorf("磁盘不可用，停止检查")
+		}
 		check(id)
 	}
 	return result, nil
@@ -170,4 +176,9 @@ func AuditDigest(path string) string {
 		return ""
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+func readFault(s string) bool {
+	s = strings.ToLower(s)
+	return strings.Contains(s, "cyclic redundancy") || strings.Contains(s, "循环冗余") || strings.Contains(s, "i/o device error") || strings.Contains(s, "i/o 设备错误")
 }

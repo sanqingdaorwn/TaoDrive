@@ -83,7 +83,7 @@ func (d *Drive) backupFinding(rep *integrityReport, x storage.ObjectIssue) {
 }
 
 func (d *Drive) inspectFiles() {
-	if h := d.storage.Health(); h.At == 0 || h.Risk {
+	if h := d.storage.Health(); h.At == 0 || h.Hold {
 		log.Print("已暂停核验 ", h.Warning)
 		return
 	}
@@ -104,6 +104,13 @@ func (d *Drive) inspectFiles() {
 		return
 	}
 	defer m.busy.Store(false)
+	previous, _ := m.audit.Load().(string)
+	published := false
+	defer func() {
+		if !published {
+			m.audit.Store("已中断，保留上次报告 · " + previous)
+		}
+	}()
 	m.audit.Store("正在读取归档目录")
 	var rep integrityReport
 	// Do not hold the directory lock during a full media read. Recheck
@@ -120,6 +127,9 @@ func (d *Drive) inspectFiles() {
 			continue
 		}
 		for _, f := range list {
+			if closing.Load() || d.storage.Health().Hold {
+				return
+			}
 			id, ok := strings.CutSuffix(f.Name(), ".data")
 			if !ok {
 				if key, yes := strings.CutSuffix(f.Name(), ".json"); yes && valid.MatchString(key) {
@@ -163,7 +173,7 @@ func (d *Drive) inspectFiles() {
 			case !marked:
 				problem = "回收时间记录异常"
 			default:
-				if d.storage.Health().Risk {
+				if d.storage.Health().Hold {
 					return
 				}
 				sum := storage.AuditDigest(pool.Path(path + ".data"))
@@ -196,6 +206,9 @@ func (d *Drive) inspectFiles() {
 	result, err := d.storage.CheckObjects(func(i int) {
 		m.audit.Store(fmt.Sprintf("备份盘核验 · 已查 %d 个", i))
 	}, func(x storage.ObjectIssue) { issues = append(issues, x) })
+	if closing.Load() || d.storage.Health().Hold {
+		return
+	}
 	for id, row := range live {
 		if row.State == "original_error" {
 			continue
@@ -225,7 +238,7 @@ func (d *Drive) inspectFiles() {
 				src.Repairing = func(id string) { j.mu.Lock(); j.state.Repairing = id; j.mu.Unlock() }
 			}
 			m.audit.Store("复核异常副本并尝试修复")
-			fixed, _ := src.Check(d.root, issue.ID, storage.ReviewRow{}, make([]byte, 512<<10), func() bool { yieldDisk(); return !closing.Load() && !d.storage.Health().Risk })
+			fixed, _ := src.Check(d.root, issue.ID, storage.ReviewRow{}, make([]byte, 512<<10), func() bool { yieldDisk(); return !closing.Load() && !d.storage.Health().Hold })
 			live[issue.ID] = fixed
 			if fixed.State == "safe" {
 				if fixed.Repaired {
@@ -280,6 +293,7 @@ func (d *Drive) inspectFiles() {
 		msg += " · 报告保存失败"
 		log.Print("核验报告写入失败 ", err)
 	}
+	published = true
 	m.audit.Store(msg)
 	log.Print(msg)
 }

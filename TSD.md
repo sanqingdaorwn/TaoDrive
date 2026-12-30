@@ -1,13 +1,20 @@
-﻿# 桃夭云盘 0.9.5 · 技术交接与文件索引
+﻿# 桃夭云盘 0.9.6 · 技术交接与文件索引
 
 ## 1. 版本与新增入口
 
-以 0.9.4 交付工程为基础，沿用多用户、直连、管理端与回收站修复。源码路径相对工程目录，安装包及恢复边界见《使用与交接》。手机客户端版本号 14，包名 cn.taodrive，独立预览包为 cn.taodrive.preview091。
+以 0.9.5 交付工程为基础，沿用多用户、直连、管理端与回收站修复。源码路径相对工程目录，安装包及恢复边界见《使用与交接》。手机客户端版本号 15，包名 cn.taodrive，独立预览包为 cn.taodrive.preview091。
 
 - client/Client.cs 管理账号、筛选、文件夹拖入、预览与传输重试。client/DriveApi.cs 负责凭据保存、配对、接口请求和传输校验。client/TaoClient.ico 为图标。release/TaoClient.exe 可独立运行。
 - desktop/Users.cs 管理用户与备份，server/users.go 在同一端口按用户标识路由并检查完整凭据。管理指令由本机控制通道发起。主库位于 TaoVault，普通用户位于 TaoUsers/<用户编号>，账号表在 Catalog/Library.sqlite，不可当缓存删除。member.go 负责普通用户独立备份和恢复，主库任务不包含普通用户。
 - 手机首页通过 android/Safety.java 和 ReplicaClient.java 发出任务指令并缓存报告。server/checks.go 与 internal/storage/review.go 在服务端执行。每个账号各自保存结果，TLS 证书相同也不代表相同账号。旧手机检查服务已移出 APK，历史源码和相应的旧用例在 qa/Legacy-*.java.txt。
 - QA 源码包括 server/users_test.go、server/internal/pool/users_test.go、server/windows_client_test.go、qa/ClientFlow.cs、qa/control_flow.py、qa/SafetyFlowTest.java。qa/windows-tests.ps1 和 qa/android-tests.ps1 为历史测试入口。
+
+### 0.9.6 保护状态与核验明细
+
+- server/evidence.go 把主用户的旧核验报告中明确列出的在库备份异常纳入历史。仅接收编号条目和合法内容编号。回收站、已清理和历史快照提醒均不计入。主用户报告不会传给成员。server/checks.go 按账号保留上一轮最新记录，与本次进度分别计算。任务因磁盘保护中断时标记 Protected，恢复可用后重新验证进度。
+- /safety/job 原接口保持兼容。新客户端传 view=timeline、epoch、run、offset，按 Count、Next 翻页，每页最多 384 条。Epoch 在服务重启时改变，Run 在工作列表改变时更新。优先发送 History 条历史记录，状态加 past_，再发送本轮记录覆盖同一 ID。Count 是需要传送的记录数，不等于在库文件数。Done、Failed 等只计算本轮。
+- android/ReplicaClient.java 使用 replica_cursor_v3，SQLite 同一事务更新游标和明细。Safety.java 按当前归档清单展示明细并把筛选交给 Extras.java。历史记录没有释放文件的权限。desktop/Advanced.cs 显示剩余数量，TaoDesk.cs 区分待命和保护暂停。
+- storage/health.go 的 Hold 是阻止新核验、备份或维护的状态，覆盖掉盘、告警证据不可读及健康报告失效。原备份卷的历史故障不随临时离线消失。检查与备份按文件和复制块复查，手动恢复路径保持独立。不会自动清除风险标记或改盘。Desktop 升级阈值和移动版本号均为 15。
 
 ### 0.9.5 自动检查、告警与副本重建
 

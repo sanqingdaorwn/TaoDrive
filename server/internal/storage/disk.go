@@ -216,7 +216,7 @@ func atomic(path string, r io.Reader, id string, replace bool) error {
 	}
 	return syscall.MoveFile(from, to)
 }
-func (m *Manager) copyData(src, dst, id string) error {
+func (m *Manager) copyData(src, dst, id string, guard ...*Manager) error {
 	if _, e := regular(src); e != nil {
 		return e
 	}
@@ -225,5 +225,24 @@ func (m *Manager) copyData(src, dst, id string) error {
 		return e
 	}
 	defer f.Close()
-	return atomic(dst, io.TeeReader(f, m), id, false)
+	var input io.Reader = f
+	if len(guard) > 0 {
+		if e := guard[0].backupPermit(); e != nil {
+			return e
+		}
+		input = backupStream{f, guard[0]}
+	}
+	return atomic(dst, io.TeeReader(input, m), id, false)
+}
+
+type backupStream struct {
+	f     *os.File
+	guard *Manager
+}
+
+func (b backupStream) Read(data []byte) (int, error) {
+	if err := b.guard.backupPermit(); err != nil {
+		return 0, err
+	}
+	return b.f.Read(data)
 }

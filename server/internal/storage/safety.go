@@ -64,7 +64,7 @@ func (m *Manager) Safety(ids []string, fresh bool) map[string]string {
 	cfg := m.settings
 	m.Unlock()
 	res := map[string]string{}
-	if fresh && !m.Health().Allowed {
+	if h := m.Health(); h.Hold || fresh && !h.Allowed {
 		return res
 	}
 	all, e := m.volumes(fresh)
@@ -83,6 +83,9 @@ func (m *Manager) Safety(ids []string, fresh bool) map[string]string {
 		}
 	}
 	for _, id := range ids {
+		if m.Health().Hold {
+			return map[string]string{}
+		}
 		if !fileID.MatchString(id) {
 			continue
 		}
@@ -111,7 +114,7 @@ func (m *Manager) Safety(ids []string, fresh bool) map[string]string {
 			res[id] = "absent"
 			continue
 		}
-		if fresh && !m.Health().Allowed {
+		if h := m.Health(); h.Hold || fresh && !h.Allowed {
 			return map[string]string{}
 		}
 		res[id] = "safe"
@@ -121,7 +124,7 @@ func (m *Manager) Safety(ids []string, fresh bool) map[string]string {
 
 // Retain an independent recovery window. No backup object is unlinked automatically.
 func (m *Manager) Rotate(keep int) error {
-	if h := m.Health(); h.At == 0 || h.TargetRisk {
+	if h := m.Health(); h.At == 0 || h.Hold {
 		return fmt.Errorf("硬盘风险或正在检测，暂停备份盘维护")
 	}
 	if keep < 1 || keep > 9999 {
@@ -194,7 +197,7 @@ func (m *Manager) Rotate(keep int) error {
 	return nil
 }
 func (m *Manager) Protect() error {
-	if h := m.Health(); h.At == 0 || h.TargetRisk {
+	if h := m.Health(); h.At == 0 || h.Hold {
 		return fmt.Errorf("硬盘风险或正在检测，暂停备份盘维护")
 	}
 	m.Lock()
@@ -214,6 +217,9 @@ func (m *Manager) Protect() error {
 			return e
 		}
 		for _, r := range rows {
+			if err := m.backupPermit(); err != nil {
+				return err
+			}
 			if !stampPattern.MatchString(r.Name()) && !fileID.MatchString(strings.TrimSuffix(r.Name(), ".data")) {
 				continue
 			}
@@ -230,7 +236,7 @@ func (m *Manager) Protect() error {
 }
 
 func (m *Manager) UndoRotate() error {
-	if h := m.Health(); h.At == 0 || h.TargetRisk {
+	if h := m.Health(); h.At == 0 || h.Hold {
 		return fmt.Errorf("硬盘风险或正在检测，暂停备份盘维护")
 	}
 	m.ops.Lock()

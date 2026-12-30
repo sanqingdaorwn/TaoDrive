@@ -73,7 +73,7 @@ func (d *Drive) begin(server *http.Server) {
 	}()
 	go func() {
 		for {
-			if h := d.storage.Health(); m.weekly.Load() && h.At != 0 && !h.Risk && d.due("auditHour") {
+			if h := d.storage.Health(); m.weekly.Load() && h.At != 0 && !h.Hold && d.due("auditHour") {
 				st, e := os.Stat(report)
 				if e != nil || time.Since(st.ModTime()) >= 168*time.Hour {
 					d.inspectFiles()

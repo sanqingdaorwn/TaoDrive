@@ -3,7 +3,7 @@ $ErrorActionPreference="Stop"
 Push-Location $PSScriptRoot
 try {
     $output=Split-Path $PSScriptRoot -Parent
-    $version="0.9.5"
+    $version="0.9.6"
     $inputs=@{
         "release\TaoDrive.apk"="TaoDrive-$version.apk"
         "release\TaoDrive-$version-preview.apk"="TaoDrive-$version-preview.apk"

@@ -104,7 +104,7 @@ partial class Desk {
         }catch(Exception e){MessageBox.Show(e.Message);}
     }
     void ReplicaTab(TabPage p){
-        TextAt(p,"手机首页发起检查后，NAS 会继续运行。检查只读取文件，上传或播放时自动降低读取速度。",22,12,678,54,10,Ink,false);
+        TextAt(p,"手机首页发起检查后，NAS 会继续运行。原件只读，健康盘可重建异常备份。传输和播放优先。",22,12,678,54,10,Ink,false);
         var list=new TextBox{Bounds=new Rectangle(22,74,674,358),ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical,BackColor=Paper,ForeColor=Ink};
         p.Controls.Add(list);
         Action refresh=()=>{
@@ -119,7 +119,8 @@ partial class Desk {
                 if(user==null)continue;
                 var job=Map(user,"Check");
                 string status=S(job,"Status"),caption=status=="running"?"检查中":status=="done"?"完成":status=="paused"?"已暂停":status=="failed"?"中断":status=="cancelled"?"已取消":"尚未检查";
-                rows.Add("  "+S(user,"Name")+"    "+caption+"    "+N(job,"Done")+" / "+N(job,"Total")+"    复用 "+N(job,"Reused"));
+                if(S(job,"Protected")=="True")caption="保护中，已保存进度";
+                rows.Add("  "+S(user,"Name")+"    "+caption+"    "+N(job,"Done")+" / "+N(job,"Total")+"    未查 "+Math.Max(0,N(job,"Total")-N(job,"Done"))+"    复用 "+N(job,"Reused"));
                 rows.Add("  双份已验 "+N(job,"Safe")+"    仅主盘 "+N(job,"Single")+"    无法核实 "+N(job,"Unavailable")+"    异常 "+N(job,"Failed")+"    跳过 "+N(job,"Skipped"));
                 rows.Add("  原件异常 "+N(job,"OriginalErrors")+"    备份异常 "+N(job,"BackupErrors")+"    已修复 "+N(job,"Repaired")+(S(job,"Repairing")!=""?"    正在修复":""));
                 if(S(job,"Note")!="")rows.Add("  "+S(job,"Note"));

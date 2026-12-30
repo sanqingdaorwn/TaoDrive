@@ -164,7 +164,7 @@ func (d *Drive) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			d.page(w, r)
 			return
 		case "/addresses":
-			send(w, map[string]any{"hosts": addresses(d.port), "version": 14})
+			send(w, map[string]any{"hosts": addresses(d.port), "version": 15})
 			return
 		case "/updates":
 			d.updates(w, r)

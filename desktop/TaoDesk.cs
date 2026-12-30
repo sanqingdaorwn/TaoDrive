@@ -99,6 +99,8 @@ partial class Desk:Form {
             var job=Map(s,"Task");
             working=S(d,"Checking")=="True"||S(d,"Busy")=="True";
             string status=S(d,"Busy")=="True"?"正在备份或恢复":S(job,"Stage");
+            var signal=Map(d,"DiskHealth");
+            if(S(signal,"Hold")=="True"&&S(d,"Busy")!="True")status="保护暂停";
             activity.Text="备份  "+(status==""?"待命":status)+"     ·     本次已生成 "+N(d,"Covers")+" 张封面"+(S(d,"Encoder")=="True"?"":"    缺少视频组件");
             string result=S(d,"Audit");
             bool running=S(d,"Checking")=="True";
@@ -138,7 +140,7 @@ partial class Desk:Form {
     }
     const string runKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     Desk(bool silent){
-        Text="桃夭云盘 0.9.5  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
+        Text="桃夭云盘 0.9.6  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
         StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
         ClientSize=new Size(890,696);FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;AutoScroll=true;
         TextAt(this,"桃夭云盘",26,13,210,43,20,Ink,true);state=TextAt(this,"正在启动…",200,19,170,35,10,Green,true);

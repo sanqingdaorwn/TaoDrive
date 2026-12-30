@@ -30,7 +30,7 @@ func (m *Manager) Member(id string, restore bool, freeze func(bool)) (string, er
 	if e != nil {
 		return "", e
 	}
-	if h := m.Health(); !restore && (h.At == 0 || h.TargetRisk) {
+	if h := m.Health(); !restore && (h.At == 0 || h.Hold) {
 		return "", fmt.Errorf("备份盘故障或检测中")
 	}
 	v, repo, e := dest(c, all)
@@ -80,7 +80,7 @@ func (m *Manager) Member(id string, restore bool, freeze func(bool)) (string, er
 		return "", e
 	}
 	s.meta["member.id"] = []byte(c.Vault + "/" + id)
-	if e = work.saveSnapshot(s, v, objects, versions, userRoot); e != nil {
+	if e = work.saveSnapshot(s, v, objects, versions, userRoot, m); e != nil {
 		return "", e
 	}
 	m.health.lastMember.Store(id, time.Now().UnixMilli())

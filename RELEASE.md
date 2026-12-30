@@ -1,15 +1,15 @@
-# 桃夭云盘 0.9.5 · 自动检查与硬盘保护
+# 桃夭云盘 0.9.6 · 文件安全明细
 
-改善自动检查、故障提醒和可修复副本的处理。磁盘风险出现时暂停相关任务。
+按状态查看已核对项目、历史异常、未检查和保护暂停原因。故障告警跨重启保留。
 
 ## 下载
 
-- `TaoDrive-Windows-0.9.5.zip` 用于Windows NAS 服务端安装。
-- `TaoDrive-patch-0.9.5.zip` 用于更新已有服务端。
-- `TaoDrive-0.9.5.apk` 用于Android 原包名渠道安装。
-- `TaoDrive-0.9.5-preview.apk` 用于独立预览渠道安装。
-- `TaoClient-0.9.5.exe` 用于普通 Windows 电脑访问云盘。
-- `TaoDrive-source-0.9.5.zip` 用于查看或继续开发本版工程。
+- `TaoDrive-Windows-0.9.6.zip` 用于Windows NAS 服务端安装。
+- `TaoDrive-patch-0.9.6.zip` 用于更新已有服务端。
+- `TaoDrive-0.9.6.apk` 用于Android 原包名渠道安装。
+- `TaoDrive-0.9.6-preview.apk` 用于独立预览渠道安装。
+- `TaoClient-0.9.6.exe` 用于普通 Windows 电脑访问云盘。
+- `TaoDrive-source-0.9.6.zip` 用于查看或继续开发本版工程。
 
 ## 安装与升级
 

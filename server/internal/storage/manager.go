@@ -122,7 +122,7 @@ func (m *Manager) ticker() {
 	t := time.NewTicker(15 * time.Second)
 	defer t.Stop()
 	for now := range t.C {
-		if h := m.Health(); h.At == 0 || h.TargetRisk {
+		if h := m.Health(); h.At == 0 || h.Hold {
 			continue
 		}
 		m.Lock()
@@ -231,7 +231,7 @@ func (m *Manager) run(c config, q command) error {
 		return e
 	}
 	if q.Action != "restore" {
-		if h := m.Health(); h.At == 0 || h.TargetRisk {
+		if h := m.Health(); h.At == 0 || h.Hold {
 			return fmt.Errorf("备份盘故障或正在检测，请更换或核对硬盘")
 		}
 		return m.backup(c, all)
@@ -352,6 +352,11 @@ func (m *Manager) act(q command) error {
 			return e
 		}
 	case "schedule", "backup", "restore":
+		if q.Action == "backup" {
+			if err := m.backupPermit(); err != nil {
+				return err
+			}
+		}
 		if c.Serial == "" || c.Serial != q.Serial || c.Letter != q.Letter {
 			return fmt.Errorf("请刷新并确认当前备份盘")
 		}
