@@ -120,7 +120,7 @@ func (m *Manager) view(c config, h history, t task, health DiskReport, root stri
 		}
 	}
 	v.Due = c.Hours > 0 && h.Next > 0 && now >= h.Next
-	v.Blocked = health.Hold || health.At == 0 || root == ""
+	v.Blocked = health.backupBlocked() || root == ""
 	switch {
 	case c.Hours == 0:
 		v.Plan = "manual"

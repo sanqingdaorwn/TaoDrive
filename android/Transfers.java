@@ -114,10 +114,12 @@ public final class Transfers extends Service {
     public void onDestroy(){if(worker!=null)worker.interrupt();super.onDestroy();}
     static void controls(Main a,LinearLayout panel){
         SharedPreferences p=a.prefs;
-        LinearLayout row=a.row(panel);
+        LinearLayout row=a.strip(panel);
         if(running){
-            a.action(row,"暂停",v->p.edit().putString("manual","paused").apply());
-            a.action(row,"取消",v->p.edit().putString("manual","cancel").apply());
+            a.action(row,"暂停",v->p.edit().putString("manual","paused").apply()).setBackground(a.touch(DriveUi.MINT,14));
+            a.action(row,"取消任务",v->new AlertDialog.Builder(a).setTitle("取消这次传输？")
+                .setMessage("已归档的文件和已接收的分块会保留。").setNegativeButton("继续传输",null)
+                .setPositiveButton("取消任务",(d,i)->{if(running)p.edit().putString("manual","cancel").apply();}).show()).setTextColor(DriveUi.RED);
         }else if(!a.busy&&Arrays.asList("paused","running").contains(p.getString("manual",""))){
             a.action(row,"继续 / 重试",v->{if(p.contains("workItems")){
                 if(a.link==null||!a.link.pin.equals(p.getString("workPin",""))){a.toast("配对已变化，请重新选择文件");return;}

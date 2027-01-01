@@ -299,13 +299,13 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
         mediaThread.start();media=new Handler(mediaThread.getLooper());
         LinearLayout page=col(null);page.setBackgroundColor(0xff101b1b);
         page.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
-        LinearLayout top=row(page);pad(top,10,3);
+        LinearLayout top=row(page);pad(top,10,4);top.setBackgroundColor(0xff151e20);
         control(top,"返回",v->finish());
         LinearLayout center=col(top);weight(center);pad(center,6,3);
-        title=shortText(bold(center,"",14,Color.WHITE));title.setGravity(Gravity.CENTER);
+        title=shortText(bold(center,"",16,Color.WHITE));title.setGravity(Gravity.CENTER);
         gap(center,3);counter=txt(center,"",12,0xffaeccc4);counter.setGravity(Gravity.CENTER);
         counter.setSingleLine();counter.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        center.setOnClickListener(v->playlist());center.setContentDescription("查看播放列表和播放方式");
+        asButton(center);center.setOnClickListener(v->playlist());center.setContentDescription("查看播放列表和播放方式");
         control(top,"更多",v->{result(true);finish();});
         area=new FrameLayout(this);area.setBackgroundColor(Color.BLACK);
         page.addView(area,params(MATCH,0));weight(area);
@@ -319,9 +319,9 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
         pages.center.addView(status,new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.CENTER));
         area.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->fit());
         gestures();
-        LinearLayout controls=col(page);pad(controls,14,6);
+        LinearLayout controls=col(page);pad(controls,14,7);controls.setBackgroundColor(0xff151e20);
         topBar=top;bottomBar=controls;
-        LinearLayout extra=row(controls);
+        LinearLayout extra=strip(controls);extra.setBackground(bg(0xff233133,17));
         speedKey=control(extra,"1×",v->speedMenu());weight(speedKey);
         if(video){
             qualityKey=control(extra,"原画",v->qualityMenu());weight(qualityKey);
@@ -330,16 +330,16 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
             TextView btn=control(extra,"全屏",v->full(true));weight(btn);
             for(int k=0;k<extra.getChildCount();k++){
                 TextView key=(TextView)extra.getChildAt(k);key.setTextSize(13);pad(key,1,4);
-                key.setSingleLine();key.setAutoSizeTextTypeUniformWithConfiguration(10,13,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+                key.setSingleLine();key.setMinWidth(dp(60));key.setTextSize(14);
             }
         }
-        tip=txt(controls,"",12,0xffafc4bf);tip.setGravity(Gravity.CENTER);
+        gap(controls,6);tip=txt(controls,"",13,0xffbfd0cb);tip.setGravity(Gravity.CENTER);
         LinearLayout line=row(controls);
-        elapsed=txt(line,"00:00",12,Color.WHITE);
-        seek=new SeekBar(this);line.addView(seek,params(0,42));weight(seek);
+        elapsed=txt(line,"00:00",13,Color.WHITE);elapsed.setFontFeatureSettings("tnum");
+        seek=new SeekBar(this);seek.setContentDescription("播放进度");line.addView(seek,params(0,48));weight(seek);
         seek.setProgressTintList(android.content.res.ColorStateList.valueOf(0xff62dcb8));
         seek.setThumbTintList(android.content.res.ColorStateList.valueOf(0xff62dcb8));
-        end=txt(line,"00:00",12,Color.WHITE);
+        end=txt(line,"00:00",13,Color.WHITE);end.setFontFeatureSettings("tnum");
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar s,int value,boolean user){if(user)elapsed.setText(clock(value));}
             public void onStartTrackingTouch(SeekBar s){dragging=true;ui.removeCallbacks(advance);}
@@ -352,7 +352,7 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
         });
         LinearLayout bar=row(controls);
         previous=control(bar,video?"上一个":"上一首",v->step(-1));weight(previous);
-        play=control(bar,"缓冲中",v->togglePlay());weight(play);play.setBackground(touch(0xff14564a,20));
+        play=control(bar,"缓冲中",v->togglePlay());weight(play);play.setBackground(touch(0xff86e5cb,24));play.setTextColor(0xff103932);play.setTextSize(16);
         next=control(bar,video?"下一个":"下一首",v->step(1));weight(next);
         setContentView(page);labels();orientationLabels();pages.bind();
         speedKey.setText(speed==1?"1×":speed+"×");

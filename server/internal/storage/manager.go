@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"taodrive/internal/pool"
 	"time"
 )
 
 type task struct {
+	ReadBackRequired                          bool
 	Running                                   bool
 	Kind, Stage, Note                         string
 	Started, Bytes, Total, Speed              int64
@@ -128,7 +130,7 @@ func (m *Manager) ticker() {
 	t := time.NewTicker(15 * time.Second)
 	defer t.Stop()
 	for now := range t.C {
-		if h := m.Health(); h.At == 0 || h.Hold {
+		if h := m.Health(); h.backupBlocked() {
 			continue
 		}
 		m.Lock()
@@ -172,7 +174,7 @@ func (m *Manager) finishedFile() {
 	m.Lock()
 	defer m.Unlock()
 	m.stats.Done++
-	if m.stats.Kind == "风险盘单次备份" {
+	if m.stats.ReadBackRequired {
 		m.stats.ReadBack++
 	}
 	m.stats.Phase = "copy"
@@ -195,10 +197,11 @@ func (m *Manager) launch(q command) {
 	if q.Action == "restore" {
 		kind = "恢复副本"
 	}
-	m.stats = task{Running: true, Kind: kind, Stage: "正在核对磁盘与原件", Started: time.Now().UnixMilli()}
+	guarded := q.Action == "manual-risk" || c.riskEnabled() && q.Action != "restore"
+	m.stats = task{Running: true, ReadBackRequired: guarded, Kind: kind, Stage: "正在核对磁盘与原件", Started: time.Now().UnixMilli()}
 	go func() {
 		err := m.run(c, q)
-		if err == nil && q.Action != "restore" && q.Action != "manual-risk" {
+		if err == nil && q.Action != "restore" && !guarded {
 			m.phase("protect", "正在设置只读保护")
 			if e := m.Protect(); e != nil {
 				m.note("备份已写入，但只读保护设置失败")
@@ -219,8 +222,8 @@ func (m *Manager) launch(q command) {
 			m.log.LastVersion = s.Version
 			m.log.LastCount = s.Count
 			s.Note = fmt.Sprintf("共 %d 个，新增 %d 个 · %s", s.Count, s.Done, s.Note)
-			if q.Action == "manual-risk" {
-				s.Note += " · 风险盘单次写入，不能据此清理原件"
+			if guarded {
+				s.Note += " · 已回读，不能据此清理原件"
 			}
 		}
 		if q.Action != "restore" && (q.Action == "auto" || m.settings.Hours != 24) {
@@ -256,7 +259,7 @@ func (m *Manager) run(c config, q command) error {
 	if e != nil {
 		return e
 	}
-	if q.Action == "manual-risk" {
+	if q.Action == "manual-risk" || c.riskEnabled() && q.Action != "restore" {
 		guard := riskRun{m, c}
 		if e := guard.backupPermit(); e != nil {
 			return e
@@ -264,7 +267,7 @@ func (m *Manager) run(c config, q command) error {
 		return m.backup(c, all, guard)
 	}
 	if q.Action != "restore" {
-		if h := m.Health(); h.At == 0 || h.Hold {
+		if h := m.Health(); h.backupBlocked() {
 			return fmt.Errorf("备份盘故障或正在检测，请更换或核对硬盘")
 		}
 		return m.backup(c, all, m)
@@ -309,7 +312,7 @@ func (m *Manager) status(force bool) map[string]any {
 	c, h, t, warn := m.settings, m.log, m.stats, m.warning
 	m.Unlock()
 	root := ""
-	out := map[string]any{"DiskHealth": health, "Letter": c.Letter, "Serial": c.Serial, "Hours": c.Hours, "Clock": c.Clock, "Task": t, "Log": h, "Warning": warn}
+	out := map[string]any{"IgnoreBackupRisk": c.riskEnabled(), "DiskHealth": health, "Letter": c.Letter, "Serial": c.Serial, "Hours": c.Hours, "Clock": c.Clock, "Task": t, "Log": h, "Warning": warn}
 	defer func() { out["Overview"] = m.view(c, h, t, health, root, force) }()
 	if e != nil {
 		out["Warning"] = e.Error()
@@ -387,10 +390,26 @@ func (m *Manager) act(q command) error {
 		if _, _, e = dest(c, all); e != nil {
 			return e
 		}
+	case "risk-on", "risk-off":
+		if c.Serial == "" || q.Serial != c.Serial || q.Letter != c.Letter {
+			return fmt.Errorf("备份目标已改变，请刷新后确认")
+		}
+		if q.Action == "risk-on" {
+			all, err := m.volumes(true)
+			if err != nil {
+				return err
+			}
+			if _, _, err = dest(c, all); err != nil {
+				return err
+			}
+			c.RiskVolume = c.Letter + "-" + c.Serial
+		} else {
+			c.RiskVolume = ""
+		}
 	case "schedule", "backup", "restore":
 		if q.Action == "backup" {
-			if err := m.backupPermit(); err != nil {
-				return err
+			if h := m.Health(); h.backupBlocked() {
+				return fmt.Errorf("备份已暂停 · %s", h.Warning)
 			}
 		}
 		if c.Serial == "" || c.Serial != q.Serial || c.Letter != q.Letter {
@@ -418,7 +437,8 @@ func (m *Manager) act(q command) error {
 	}
 	m.Lock()
 	defer m.Unlock()
-	if q.Action == "choose" || q.Action == "schedule" {
+	policy := q.Action == "risk-on" || q.Action == "risk-off"
+	if policy || q.Action == "choose" || q.Action == "schedule" {
 		b, _ := json.MarshalIndent(c, "", "  ")
 		if e := atomic(configPath, bytes.NewReader(b), "", true); e != nil {
 			return fmt.Errorf("无法保存设置，请检查程序目录写入权限")
@@ -433,8 +453,11 @@ func (m *Manager) act(q command) error {
 		default:
 		}
 		m.warning = ""
-		m.reschedule()
-		m.saveLog()
+		// Toggling risk handling must not discard a due backup.
+		if !policy {
+			m.reschedule()
+			m.saveLog()
+		}
 	} else {
 		m.launch(q)
 	}
@@ -561,8 +584,8 @@ func (m *Manager) ReserveUpdate() bool {
 	return true
 }
 
-// Only a live local desk confirmation can select this guard. HTTP actions,
-// scheduled jobs, repairs, rotation and cleanup never use it.
+// Guarded copies are limited to a local one-shot or the selected volume's
+// opt-in policy. Repairs, rotation, cleanup and release never use it.
 type copyGuard interface{ backupPermit() error }
 type riskRun struct {
 	m *Manager
@@ -574,8 +597,8 @@ func (r riskRun) backupPermit() error {
 	r.m.Lock()
 	same := r.c == r.m.settings
 	r.m.Unlock()
-	if !same || h.At == 0 || h.TargetOffline || h.MainRisk || h.Main == "主盘不可识别" || time.Since(time.UnixMilli(h.At)) > 12*time.Minute || time.Since(time.UnixMilli(h.At)) < 0 || (h.Hold && !h.TargetRisk) {
-		return fmt.Errorf("磁盘已变化或原库不可用，已停止单次备份")
+	if !same || h.At == 0 || h.TargetOffline || h.MainRisk || h.Main == "主盘不可识别" || strings.Contains(h.Main, "离线") || time.Since(time.UnixMilli(h.At)) > 12*time.Minute || time.Since(time.UnixMilli(h.At)) < 0 || (h.Hold && !h.TargetRisk) {
+		return fmt.Errorf("磁盘已变化或原库不可用，已停止本次备份")
 	}
 	return nil
 }
@@ -603,4 +626,14 @@ func (m *Manager) ManualRisk(letter, serial string) error {
 	}
 	m.launch(command{Action: "manual-risk"})
 	return nil
+}
+
+func (m *Manager) BackupRisk(letter, serial string, enabled bool) error {
+	m.ops.Lock()
+	defer m.ops.Unlock()
+	action := "risk-off"
+	if enabled {
+		action = "risk-on"
+	}
+	return m.act(command{Action: action, Letter: letter, Serial: serial, Request: time.Now().String()})
 }

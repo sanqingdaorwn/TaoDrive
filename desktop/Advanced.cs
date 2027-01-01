@@ -25,7 +25,7 @@ partial class Desk {
         t.Tick+=(s,e)=>{t.Stop();t.Dispose();Open(file);};t.Start();
     }
     TabPage Page(TabControl tabs,string text){
-        TabPage p=new TabPage(text){BackColor=Color.White,AutoScroll=true};tabs.TabPages.Add(p);return p;
+        TabPage p=new TabPage(text){BackColor=SystemColors.Window,AutoScroll=true,AccessibleName=text,UseVisualStyleBackColor=false};tabs.TabPages.Add(p);return p;
     }
     NumericUpDown Number(Control panel,string text,int y,int value,int low,int high){
         TextAt(panel,text,24,y,495,32,10,Ink,false);
@@ -256,15 +256,48 @@ partial class Desk {
         }
     }
     void Advanced(){
-        using(var win=new Form{Text="管理与维护 · "+Port(),Size=new Size(774,585),StartPosition=FormStartPosition.CenterParent,Font=Font}){
-            var tabs=new TabControl{Dock=DockStyle.Fill};win.Controls.Add(tabs);
+        using(var win=new Form{Text="管理与维护 · "+Port(),ClientSize=new Size(912,596),MinimumSize=new Size(650,470),
+            BackColor=Paper,StartPosition=FormStartPosition.CenterParent,Font=Font,AutoScaleMode=AutoScaleMode.Dpi,AutoScaleDimensions=new SizeF(96,96)}){
+            var tabs=new TabControl{Dock=DockStyle.Fill,AccessibleName="管理与维护",Font=Font};
+            var head=new Panel{Dock=DockStyle.Top,Height=68,BackColor=Paper};
+            var title=TextAt(head,"管理与维护",20,8,270,48,16,Ink,true);
+            var hint=TextAt(head,"",290,9,584,47,10,Grey,false);
+            hint.TextAlign=ContentAlignment.MiddleRight;
+            hint.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
+            win.Controls.Add(tabs);win.Controls.Add(head);
+            if(!SystemInformation.HighContrast){
+                tabs.Alignment=TabAlignment.Left;tabs.Multiline=true;
+                tabs.SizeMode=TabSizeMode.Fixed;tabs.ItemSize=new Size(52,157);
+                tabs.DrawMode=TabDrawMode.OwnerDrawFixed;
+                tabs.DrawItem+=(sender,e)=>{
+                    if(e.Index<0||e.Index>=tabs.TabCount)return;
+                    bool active=e.Index==tabs.SelectedIndex;
+                    var area=tabs.GetTabRect(e.Index);
+                    using(var background=new SolidBrush(Paper))e.Graphics.FillRectangle(background,area);
+                    area.Inflate(-5,-4);
+                    if(active){
+                        using(var paint=new SolidBrush(Color.FromArgb(217,239,231)))e.Graphics.FillRectangle(paint,area);
+                        using(var paint=new SolidBrush(Green))e.Graphics.FillRectangle(paint,area.Left,area.Top+9,4,area.Height-18);
+                    }
+                    TextRenderer.DrawText(e.Graphics,tabs.TabPages[e.Index].Text,Font,area,active?Green:Ink,
+                        TextFormatFlags.VerticalCenter|TextFormatFlags.HorizontalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine);
+                    if(active&&tabs.Focused)ControlPaint.DrawFocusRectangle(e.Graphics,area);
+                };
+                tabs.GotFocus+=(s,e)=>tabs.Invalidate();tabs.LostFocus+=(s,e)=>tabs.Invalidate();
+            }
+            string[] help={"查看当前资源用量和硬盘状态","查看已配对设备和访问权限","管理维护时间和传输速度","查看核验结果和任务进度","查看主库使用的扩展硬盘","安装补丁或回退程序版本"};
+            Action describe=()=>{
+                int i=tabs.SelectedIndex;if(i<0)return;
+                title.Text=tabs.SelectedTab.Text;hint.Text=i<help.Length?help[i]:"";tabs.Invalidate();
+            };
+            tabs.SelectedIndexChanged+=(s,e)=>describe();
             LoadTab(tabs,"性能与硬盘",Metrics);
             LoadTab(tabs,"主库设备",DevicesTab);
             LoadTab(tabs,"计划与限速",SettingsTab);
             LoadTab(tabs,"副本检查",ReplicaTab);
             LoadTab(tabs,"扩展盘",PoolTab);
             LoadTab(tabs,"服务端升级",PatchTab);
-            win.ShowDialog(this);
+            describe();win.ShowDialog(this);
         }
     }
 }

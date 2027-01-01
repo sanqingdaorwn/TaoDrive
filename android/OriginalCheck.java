@@ -44,8 +44,8 @@ final class OriginalCheck {
         box=a.col(parent);
         summary=a.txt(box,"",13,DriveUi.MUTED);
         LinearLayout row=a.row(box);
-        action=a.action(row,"仅查原件",v->show());
-        a.action(row,"原件明细",v->details());
+        action=a.action(row,"仅查原件",v->show());a.weight(action);
+        a.weight(a.action(row,"原件明细",v->details()));
         draw();
     }
     String report(){

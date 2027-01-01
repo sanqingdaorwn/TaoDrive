@@ -7,8 +7,8 @@ using System.Threading;
 using System.Net.NetworkInformation;
 
 partial class Desk {
-    const int ReleaseBuild=22;
-    const string ReleaseName="0.9.13";
+    const int ReleaseBuild=23;
+    const string ReleaseName="0.9.14";
     static bool patchBoot;
     string queuedPatch;
     static readonly Regex OperationId=new Regex(@"\ARollback-\d{8}-\d{6}-[0-9a-f]{12}\z");

@@ -30,6 +30,8 @@ type volume struct {
 	Free, Size                            int64
 }
 type config struct {
+	// Bind the exception to the selected volume. Re-selecting a disk resets it.
+	RiskVolume            string `json:"RiskVolume,omitempty"`
 	Letter, Serial, Vault string
 	Hours                 int
 	Clock                 string

@@ -34,9 +34,9 @@ namespace TaoClient {
         }
     }
     public sealed class ClientWindow : Form {
-        static readonly Color Forest=Color.FromArgb(15,62,54),Mint=Color.FromArgb(14,117,95),
-          Light=Color.FromArgb(229,244,237),Paper=Color.FromArgb(245,248,246),
-          Ink=Color.FromArgb(24,51,47),Muted=Color.FromArgb(87,112,106),Accent=Color.FromArgb(255,182,148);
+        static readonly Color Forest=Color.FromArgb(18,55,50),Mint=Color.FromArgb(0,108,86),
+          Light=Color.FromArgb(229,244,237),Paper=Color.FromArgb(243,245,246),
+          Ink=Color.FromArgb(24,51,47),Muted=Color.FromArgb(83,102,98),Accent=Color.FromArgb(255,182,148);
         static readonly string[] Sections={"全部文件","图片","视频","音频","其他文件","回收站"};
         static readonly string[] Types={"","photo","video","audio","file","trash"};
         readonly Button[] nav=new Button[6];
@@ -52,7 +52,7 @@ namespace TaoClient {
         Entry[] rows=new Entry[0];
         int tab,sortColumn=3;
         bool descending=true,selecting;
-        const string Version="0.9.13";
+        const string Version="0.9.14";
         readonly System.Windows.Forms.Timer typing=new System.Windows.Forms.Timer{Interval=200};
         CancellationTokenSource work;
         public ClientWindow(){
@@ -94,7 +94,9 @@ namespace TaoClient {
             subtitle=LabelAt(this,"",247,70,767,26,10,Muted,false);
             var search=PanelAt(this,716,27,301,38,Color.White);search.Anchor=AnchorStyles.Top|AnchorStyles.Right;
             LabelAt(search,"搜索",12,1,43,35,10,Muted,false);
-            query.SetBounds(60,8,228,26);query.BorderStyle=BorderStyle.None;search.Controls.Add(query);
+            query.AccessibleName="搜索归档文件";query.SetBounds(60,8,228,26);
+            query.Enter+=(s,e)=>search.Invalidate();query.Leave+=(s,e)=>search.Invalidate();
+            search.Paint+=(s,e)=>{if(query.Focused)using(var pen=new Pen(Mint,2))e.Graphics.DrawRectangle(pen,1,1,search.Width-3,search.Height-3);};query.BorderStyle=BorderStyle.None;search.Controls.Add(query);
             query.TextChanged+=(s,e)=>{typing.Stop();typing.Start();};
             typing.Tick+=(s,e)=>{typing.Stop();if(work==null)Filter();};
             FormClosed+=(s,e)=>typing.Dispose();
@@ -106,7 +108,7 @@ namespace TaoClient {
             refresh=ButtonAt(this,"刷新",926,115,91,40,RefreshData,false);
             refresh.Anchor=AnchorStyles.Top|AnchorStyles.Right;
             grid.SetBounds(248,173,769,384);grid.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Bottom;
-            grid.View=View.Details;grid.FullRowSelect=true;grid.MultiSelect=true;grid.HideSelection=false;grid.BorderStyle=BorderStyle.None;
+            grid.AccessibleName="归档文件列表";grid.View=View.Details;grid.FullRowSelect=true;grid.MultiSelect=true;grid.HideSelection=false;grid.BorderStyle=BorderStyle.None;
             grid.VirtualMode=true;grid.ForeColor=Ink;grid.HeaderStyle=ColumnHeaderStyle.Clickable;
             grid.ColumnClick+=(s,e)=>{
                 if(work!=null)return;
@@ -114,14 +116,17 @@ namespace TaoClient {
                 sortColumn=e.Column;Filter(true,false);
             };
             grid.Columns.Add("文件名",327);grid.Columns.Add("类型",78);grid.Columns.Add("大小",96,HorizontalAlignment.Right);grid.Columns.Add("媒体时间",170);
-            grid.Columns.Add("来源目录",149);grid.ShowItemToolTips=true;grid.SmallImageList=new ImageList{ImageSize=new Size(1,32)};
+            grid.Columns.Add("来源目录",149);grid.ShowItemToolTips=true;grid.SmallImageList=new ImageList{ImageSize=new Size(1,40)};
             grid.RetrieveVirtualItem+=(s,e)=>{
                 if(e.ItemIndex>=rows.Length){e.Item=new ListViewItem("");return;}
                 Entry f=rows[e.ItemIndex];
                 e.Item=new ListViewItem(new[]{f.Name,Sections[Array.IndexOf(Types,f.Kind)],Bytes(f.Size),Date(tab==5?f.ExpiresAt:f.DisplayTime),String.Join(" · ",f.Folders??new string[0])}){ToolTipText=f.Name+"\r\n归档于 "+Date(f.When)+"\r\n"+String.Join("\r\n",f.Folders??new string[0]),
                     BackColor=e.ItemIndex%2==0?Color.White:Color.FromArgb(249,251,250)};
             };
-            grid.Resize+=(s,e)=>grid.Columns[0].Width=Math.Max(230,grid.ClientSize.Width-515);
+            Action fitName=()=>{int available=grid.ClientSize.Width-16;
+                for(int i=1;i<grid.Columns.Count;i++)available-=grid.Columns[i].Width;
+                grid.Columns[0].Width=Math.Max(150,available);};
+            grid.Resize+=(s,e)=>fitName();Shown+=(s,e)=>fitName();
             grid.SelectedIndexChanged+=(s,e)=>{if(!selecting)Actions();};
             grid.VirtualItemsSelectionRangeChanged+=(s,e)=>{if(!selecting)Actions();};
             grid.DoubleClick+=(s,e)=>{if(preview.Enabled)Preview();};
@@ -162,7 +167,13 @@ namespace TaoClient {
         static Button ButtonAt(Control p,string text,int x,int y,int w,int h,Action click,bool primary){
             var b=new Button{Text=text,Bounds=new Rectangle(x,y,w,h),FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand,
                 BackColor=primary?Mint:Light,ForeColor=primary?Color.White:Mint};
-            b.FlatAppearance.BorderSize=0;b.Click+=(s,e)=>click();p.Controls.Add(b);return b;
+            if(SystemInformation.HighContrast){b.FlatStyle=FlatStyle.System;b.UseVisualStyleBackColor=true;}
+            else {
+                b.FlatAppearance.BorderSize=0;
+                b.Enter+=(s,e)=>{b.FlatAppearance.BorderSize=2;b.FlatAppearance.BorderColor=b.ForeColor;};
+                b.Leave+=(s,e)=>b.FlatAppearance.BorderSize=0;
+            }
+            b.Click+=(s,e)=>click();p.Controls.Add(b);return b;
         }
         static string Date(long ms){
             try{return new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddMilliseconds(ms).ToLocalTime().ToString("yyyy-MM-dd  HH:mm");}

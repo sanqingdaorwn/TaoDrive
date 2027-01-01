@@ -34,11 +34,16 @@ final class AlbumTools {
         a.toast((add?"已收藏 ":"已取消收藏 ")+files.size()+" 个文件");
     }
     void search(){
-        EditText field=new EditText(a);field.setSingleLine();field.setHint("输入文件名或目录名");field.setText(query);field.setSelectAllOnFocus(true);
+        EditText field=new EditText(a);field.setSingleLine();field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);field.setHint("输入文件名或目录名");field.setText(query);field.setSelectAllOnFocus(true);
         LinearLayout pane=a.col(null);a.pad(pane,20,6);pane.addView(field);
-        new AlertDialog.Builder(a).setTitle("搜索当前范围").setView(pane).setNegativeButton("取消",null)
+        AlertDialog dialog=new AlertDialog.Builder(a).setTitle("搜索当前范围").setView(pane).setNegativeButton("取消",null)
             .setNeutralButton("清空",(d,i)->{query="";a.endPicking();a.render(false);})
             .setPositiveButton("搜索",(d,i)->{query=field.getText().toString().trim().toLowerCase(Locale.ROOT);a.endPicking();a.render(false);}).show();
+        field.setOnEditorActionListener((v,action,event)->{
+            if(action!=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)return false;
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();return true;
+        });
+        field.requestFocus();dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
     }
     void clear(){
         query="";stars=false;a.album=a.geoFilter="";a.extras.filter=0;a.filter=-1;
@@ -46,14 +51,17 @@ final class AlbumTools {
     }
     void toolbar(LinearLayout head,Map<String,Integer> dirs,Map<String,Integer> places,int order){
         LinearLayout r=a.row(head);
-        TextView search=a.shortText(a.action(r,query.isEmpty()?"搜索名称或目录":query,v->search()));
-        search.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);a.weight(search);a.pad(search,12,6);
-        search.setBackground(a.touch(DriveUi.WHITE,14));search.setTextColor(query.isEmpty()?DriveUi.MUTED:DriveUi.INK);
-        search.setContentDescription(query.isEmpty()?"搜索名称或目录":"当前搜索 "+query+"，点按修改");
-        TextView sort=a.action(r,a.stacked()?"排序":Main.ORDER[order]+" ▾",v->sort(order));
-        sort.setContentDescription("排序，当前"+Main.ORDER[order]);
-        a.margins(sort,6,0,0,0);
-        a.action(r,"筛选",v->{
+        LinearLayout field=a.row(r);a.weight(field);field.setMinimumHeight(a.dp(48));
+        field.setBackground(new android.graphics.drawable.InsetDrawable(a.touch(DriveUi.WHITE,13),0,a.dp(4),0,a.dp(4)));
+        a.pad(field,12,4);a.asButton(field);field.setOnClickListener(v->search());
+        a.glyph(field,DriveUi.FIND,DriveUi.MUTED,18);
+        TextView search=a.shortText(a.txt(field,query.isEmpty()?"搜索名称或目录":query,15,query.isEmpty()?DriveUi.MUTED:DriveUi.INK));
+        a.weight(search);a.margins(search,7,0,0,0);
+        field.setContentDescription(query.isEmpty()?"搜索名称或目录":"当前搜索 "+query+"，点按修改");
+        if(!query.isEmpty())a.action(r,"清除",v->{query="";a.render(false);});
+        a.iconAction(r,DriveUi.SORT,"排序，当前"+Main.ORDER[order],order!=0,v->sort(order));
+        boolean active=stars||a.extras.filter>0||!a.album.isEmpty()||!a.geoFilter.isEmpty();
+        a.iconAction(r,DriveUi.FILTER,"筛选",active,v->{
             ArrayList<String> entries=new ArrayList<>();
             entries.add("来源目录 · "+(a.album.isEmpty()?"全部":a.album));
             entries.add(stars?"取消仅看收藏":"只看收藏");
@@ -78,10 +86,10 @@ final class AlbumTools {
         });
     }
     void sort(int order){
-        new AlertDialog.Builder(a).setTitle("归档排序").setSingleChoiceItems(new String[]{
-            "拍摄时间 · 最新在前","拍摄时间 · 最早在前","按地点分组，组内最新在前","上传时间 · 最新在前","文件名 · A 到 Z","大小 · 从大到小","大小 · 从小到大"},order,(dlg,i)->{
-            dlg.dismiss();a.endPicking();a.prefs.edit().putInt("cloudOrder",i).apply();a.geoFilter="";a.render(false);
-        }).show();
+        a.choices("归档排序",new String[]{
+            "拍摄时间 · 最新在前","拍摄时间 · 最早在前","按地点分组，组内最新在前","上传时间 · 最新在前","文件名 · A 到 Z","大小 · 从大到小","大小 · 从小到大"},order,false,i->{
+            a.endPicking();a.prefs.edit().putInt("cloudOrder",i).apply();a.geoFilter="";a.render(false);
+        });
     }
     void timeline(){
             String[] labels={"按年","按月","按日"};
@@ -107,8 +115,14 @@ final class AlbumTools {
             String last="";long rangeStart=-1,rangeEnd=-1;
             Calendar calendar=Calendar.getInstance();
             for(int i=0;i<rows.size();i++){
-                Main.Cloud f=(Main.Cloud)rows.get(i);
-                long at=order==3?f.uploaded:f.time;
+                Object value=rows.get(i);
+                long at;
+                if(value instanceof Main.Cloud){
+                    Main.Cloud f=(Main.Cloud)value;
+                    at=order==3?f.uploaded:f.time;
+                }else{
+                    Library.Doc d=(Library.Doc)value;at=d.captured>0?d.captured:d.modified;
+                }
                 String date="时间未知";
                 if(at>0){
                     if(at>=rangeStart&&at<rangeEnd)date=last;

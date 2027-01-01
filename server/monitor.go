@@ -142,6 +142,17 @@ func (d *Drive) begin(server *http.Server) {
 				log.Print("撤销设备结果 ", d.revoke(strings.TrimSpace(cmd[5:])))
 				continue
 			}
+			if strings.HasPrefix(cmd, "backup-risk ") {
+				args := strings.Fields(cmd)
+				if len(args) == 4 && (args[3] == "on" || args[3] == "off") {
+					if err := d.storage.BackupRisk(args[1], args[2], args[3] == "on"); err != nil {
+						log.Print("备份盘设置未保存 ", err)
+					} else {
+						log.Print("备份盘风险设置已保存")
+					}
+				}
+				continue
+			}
 			if strings.HasPrefix(cmd, "backup-once ") {
 				args := strings.Fields(cmd)
 				if len(args) == 3 && !m.busy.Load() {

@@ -21,6 +21,7 @@ type DiskSignal struct {
 	Known, Alarm                             bool
 }
 type DiskReport struct {
+	BackupException               bool
 	OriginalAllowed               bool
 	At                            int64
 	Main, Target, Warning         string
@@ -69,7 +70,8 @@ ConvertTo-Json -InputObject $all -Compress`
 
 func (m *Manager) Health() DiskReport {
 	m.Lock()
-	serial := m.settings.Serial
+	settings := m.settings
+	serial := settings.Serial
 	m.Unlock()
 	m.health.RLock()
 	defer m.health.RUnlock()
@@ -84,9 +86,19 @@ func (m *Manager) Health() DiskReport {
 		if !r.Risk {
 			r.Warning = "磁盘健康数据已过期，暂停备份、核验、修复和清理"
 		}
+	} else if settings.riskEnabled() && r.TargetRisk && !r.MainRisk && !r.TargetOffline &&
+		r.Main != "" && !strings.Contains(r.Main, "不可识别") && !strings.Contains(r.Main, "离线") {
+		// Keep Hold/Allowed for scrub, repair, rotation and source removal.
+		r.BackupException = true
+		r.Warning = "备份盘有风险，仍按计划写入并回读。暂停自动核验、修复和手机清理"
 	}
 	return r
 }
+
+func (c config) riskEnabled() bool {
+	return c.Serial != "" && c.Letter != "" && c.RiskVolume == c.Letter+"-"+c.Serial
+}
+func (r DiskReport) backupBlocked() bool { return r.At == 0 || r.Hold && !r.BackupException }
 func (m *Manager) LastBackup(member string) int64 {
 	if member != "" {
 		if x, ok := m.health.lastMember.Load(member); ok {

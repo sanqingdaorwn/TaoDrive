@@ -115,10 +115,15 @@ final class TransferRun {
             }catch(Exception e){a.ui.post(()->{if(a.live())a.toast("读取失败，请检查媒体或文件夹授权");});}
         });
     }
-    static void draw(ProgressBar bar,TextView metrics){
+    static void draw(ProgressBar bar,TextView metrics,TextView percent){
         TransferRun r=live;
         if(r==null||!Transfers.running||bar==null||metrics==null)return;
-        bar.setIndeterminate(false);bar.setMax(r.count);bar.setProgress(r.complete());
+        int done=r.complete();
+        if(r.count>0){
+            bar.setIndeterminate(false);bar.setMax(r.count);bar.setProgress(done);
+            int value=(int)Math.min(100,done*100L/r.count);
+            if(percent!=null){percent.setText(value+"%");percent.setContentDescription("已处理 "+value+"% 的文件");}
+        }
         metrics.setText(r.metrics());
     }
 }

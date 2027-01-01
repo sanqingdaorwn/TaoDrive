@@ -40,6 +40,9 @@ abstract class DriveUi extends Activity {
     }
     static final int HOME=4, LIB=5, SYNC=6, ME=7, ARROW=8, NAS=9, LEAF=10,
             REFRESH=11, KEY=12, CHECK=13, QR=14, BACK=15;
+    static final int FIND=16, SORT=17, FILTER=18, EXPAND=19, COLLAPSE=20,
+            CLOUD=21,TIME=22,PALETTE=23,SHIELD=24,UPDATE=25,LOCATION=26,
+            GRID=30;
     static final int MATCH=-1, WRAP=-2;
     protected void onCreate(Bundle state){
         int theme=Privacy.prefs(this).getInt("theme",0);
@@ -120,9 +123,58 @@ abstract class DriveUi extends Activity {
         sw.setSwitchMinWidth(dp(50));sw.setMinHeight(dp(48));sw.setMinWidth(dp(48));sw.setGravity(Gravity.CENTER);
         p.addView(sw,params(WRAP,WRAP));sw.setOnCheckedChangeListener(f);return sw;
     }
+    // The painted icon stays small while its surrounding action has a 48 dp target.
+    View iconAction(LinearLayout p,int type,String label,boolean chosen,View.OnClickListener handler){
+        View v=glyph(p,type,chosen?GREEN:INK,48);pad(v,13,13);
+        v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        v.setContentDescription(label);v.setSelected(chosen);asButton(v);
+        v.setBackground(touch(chosen?MINT:0,24));v.setOnClickListener(handler);
+        v.setTooltipText(label);
+        return v;
+    }
+    void choices(String name,String[] rows,int selected,boolean layouts,java.util.function.IntConsumer pick){
+        if(isFinishing()||isDestroyed())return;
+        android.app.Dialog dialog=new android.app.Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        Window w=dialog.getWindow();
+        if(Privacy.enabled(this))w.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));w.setGravity(Gravity.BOTTOM);
+        w.setDimAmount(.36f);
+        LinearLayout sheet=col(null);sheet.setBackground(bg(WHITE,25));pad(sheet,16,10);
+        LinearLayout top=row(sheet);TextView nameView=bold(top,name,20,INK);weight(nameView);
+        nameView.setMaxLines(2);nameView.setEllipsize(TextUtils.TruncateAt.END);titleRole(nameView);pad(nameView,6,4);action(top,"关闭",v->dialog.dismiss());
+        gap(sheet,5);
+        ScrollView scroller=new ScrollView(this);
+        LinearLayout list=col(null);scroller.addView(list);sheet.addView(scroller,params(MATCH,WRAP));
+        for(int n=0;n<rows.length;n++){
+            final int index=n;boolean active=n==selected;
+            LinearLayout item=row(list);item.setMinimumHeight(dp(layouts?60:52));pad(item,12,10);
+            item.setBackground(touch(active?MINT:0,14));item.setSelected(active);asButton(item);
+            if(layouts){View symbol=glyph(item,GRID+n,active?GREEN:MUTED,27);margins(symbol,0,0,14,0);}
+            boolean destructive=rows[n].contains("移入回收站")||rows[n].contains("清理本地");
+            TextView option=txt(item,rows[n],16,destructive?RED:active?GREEN:INK);weight(option);
+            if(active){option.setTypeface(Typeface.DEFAULT_BOLD);glyph(item,CHECK,GREEN,22);}
+            item.setOnClickListener(v->{dialog.dismiss();pick.accept(index);});
+            if(n+1<rows.length)gap(list,3);
+        }
+        gap(list,16);dialog.setContentView(sheet);dialog.setCanceledOnTouchOutside(true);
+        dialog.setTitle(name);dialog.show();
+        w.setLayout(Math.min(dp(520),getResources().getDisplayMetrics().widthPixels-dp(16)),WRAP);
+    }
+    void separator(LinearLayout p){
+        line(p);margins(p.getChildAt(p.getChildCount()-1),45,0,0,0);
+    }
     LinearLayout info(LinearLayout parent,int icon,String title,String detail,View.OnClickListener click){
         LinearLayout r=row(parent);r.setMinimumHeight(dp(60));pad(r,0,9);
-        if(icon>=0){glyph(r,icon,GREEN,21);margins(r.getChildAt(0),0,0,12,0);}
+        if(icon>=0){
+            int tone=icon==KEY||icon==SHIELD||icon==QR?3:icon==Groups.AUDIO||icon==TIME||icon==LOCATION?2:
+                icon==CLOUD||icon==SYNC||icon==Groups.VIDEO||icon==UPDATE?1:0;
+            int[] darkInk={GREEN,0xffa5c3ff,0xffffc391,0xffe2b8ef};
+            int[] darkBg={MINT,0xff263653,0xff422f23,0xff402d46};
+            View symbol=glyph(r,icon,night?darkInk[tone]:Groups.TINT[tone],33);
+            pad(symbol,7,7);symbol.setBackground(bg(night?darkBg[tone]:Groups.PALE[tone],10));
+            margins(symbol,0,0,12,0);
+        }
         LinearLayout words=col(r);weight(words);txt(words,title,16,INK);
         if(!detail.isEmpty()){gap(words,3);txt(words,detail,14,MUTED);}
         if(click!=null){glyph(r,ARROW,MUTED,17);r.setBackground(touch(0,12));r.setOnClickListener(click);asButton(r);}
@@ -152,7 +204,30 @@ abstract class DriveUi extends Activity {
         protected void onDraw(Canvas c){
             c.translate(getPaddingLeft(),getPaddingTop());c.scale((getWidth()-getPaddingLeft()-getPaddingRight())/24f,(getHeight()-getPaddingTop()-getPaddingBottom())/24f);a.setStrokeCap(Paint.Cap.ROUND);a.setStrokeJoin(Paint.Join.ROUND);
             a.setStyle(Paint.Style.STROKE);a.setStrokeWidth(1.9f);a.setColor(color);
+            if(type>=GRID&&type<=GRID+4){
+                if(type==GRID){for(int j=0;j<3;j++){float y=3+j*7;c.drawRoundRect(2,y,6,y+4,1,1,a);shape(c,10,y+2,22,y+2);}}
+                else {
+                    int count=type-GRID+1;float space=22f/count;
+                    a.setStyle(Paint.Style.FILL);
+                    for(int i=0;i<count;i++)for(int j=0;j<count;j++){
+                        float x=1.7f+i*space,y=1.7f+j*space;
+                        c.drawRoundRect(x,y,x+space-1.4f,y+space-1.4f,1,1,a);
+                    }
+                }
+                return;
+            }
             switch(type){
+                case FIND:c.drawCircle(10,10,7,a);shape(c,15,15,21,21);break;
+                case SORT:shape(c,3,8,7,4,11,8);shape(c,7,4,7,20);shape(c,13,16,17,20,21,16);shape(c,17,4,17,20);break;
+                case FILTER:shape(c,3,6,21,6);shape(c,6,12,18,12);shape(c,10,18,14,18);break;
+                case EXPAND:shape(c,3,9,3,3,9,3);shape(c,15,3,21,3,21,9);shape(c,3,15,3,21,9,21);shape(c,15,21,21,21,21,15);break;
+                case COLLAPSE:shape(c,3,9,9,9,9,3);shape(c,15,3,15,9,21,9);shape(c,3,15,9,15,9,21);shape(c,15,21,15,15,21,15);break;
+                case CLOUD:path.reset();path.moveTo(7,19);path.cubicTo(0,19,0,10,6,10);path.cubicTo(7,2,18,2,18,10);path.cubicTo(24,10,24,19,17,19);path.close();c.drawPath(path,a);break;
+                case TIME:c.drawCircle(12,12,9,a);shape(c,12,6,12,12,16,15);break;
+                case PALETTE:c.drawCircle(12,12,9,a);a.setStyle(Paint.Style.FILL);c.drawArc(3,3,21,21,90,180,true,a);break;
+                case SHIELD:shape(c,12,2,21,6,20,15,17,19,12,22,7,19,4,15,3,6,12,2);shape(c,8,12,11,15,16,9);break;
+                case UPDATE:shape(c,12,15,12,3);shape(c,7,8,12,3,17,8);shape(c,4,14,4,20,20,20,20,14);break;
+                case LOCATION:c.drawCircle(12,10,2.7f,a);path.reset();path.moveTo(12,22);path.cubicTo(-13,-3,37,-3,12,22);c.drawPath(path,a);break;
                 case 0:c.drawRoundRect(2.5f,3,21.5f,21,4,4,a);c.drawCircle(8,9,1.6f,a);
                     shape(c,3,18,9,13,12,16,17,11,21,15);break;
                 case 1:c.drawRoundRect(2,4,22,20,4,4,a);shape(c,10,9,15,12,10,15,10,9);break;
@@ -183,19 +258,37 @@ abstract class DriveUi extends Activity {
         long total=stat.getTotalBytes(),free=stat.getAvailableBytes(),used=Math.max(0,total-free);
         int percent=(int)Math.min(100,Math.round(used*100d/Math.max(1,total)));
         LinearLayout panel=card(p);pad(panel,18,15);
-        LinearLayout head=row(panel);
-        TextView label=bold(head,"手机可用空间",15,INK);titleRole(label);weight(label);
-        txt(head,"已用 "+percent+"%",13,percent>=95?RED:MUTED);
-        gap(panel,5);
-        TextView amount=bold(panel,size(free),30,INK);amount.setFontFeatureSettings("tnum");
-        gap(panel,10);
-        ProgressBar gauge=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-        gauge.setProgressBackgroundTintList(ColorStateList.valueOf(PALE));
-        gauge.setProgressTintList(ColorStateList.valueOf(percent>=95?RED:GREEN));
-        gauge.setProgress(percent);gauge.setContentDescription("手机已用 "+percent+"%");
-        panel.addView(gauge,params(MATCH,12));
-        gap(panel,5);
-        txt(panel,"已用 "+size(used)+"  /  共 "+size(total),13,MUTED);
+        LinearLayout main=row(panel);LinearLayout numbers=col(main);weight(numbers);
+        TextView label=bold(numbers,"手机可用空间",15,MUTED);titleRole(label);
+        gap(numbers,5);TextView amount=bold(numbers,size(free),30,INK);amount.setFontFeatureSettings("tnum");
+        gap(numbers,6);txt(numbers,"已用 "+size(used)+"  /  共 "+size(total),13,MUTED);
+        if(stacked()){
+            gap(panel,10);txt(panel,"已用 "+percent+"%",15,percent>=95?RED:GREEN);
+        }else{
+            View arc=new CapacityDial(percent);
+            main.addView(arc,params(84,84));margins(arc,8,0,0,0);
+        }
         return panel;
+    }
+    // The tiny peach leaf beside the open arc is the same mark as the app icon.
+    final class CapacityDial extends View {
+        final int percent;
+        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        CapacityDial(int pct){
+            super(DriveUi.this);percent=pct;
+            setContentDescription("手机已用 "+pct+"%");
+        }
+        protected void onDraw(Canvas c){
+            float mid=getWidth()/2f,in=dp(6);
+            paint.setStrokeWidth(dp(7));paint.setStrokeCap(Paint.Cap.ROUND);paint.setStyle(Paint.Style.STROKE);
+            paint.setColor(PALE);c.drawArc(in,in,2*mid-in,2*mid-in,-63,306,false,paint);
+            paint.setColor(percent>=95?RED:GREEN);
+            if(percent>0)c.drawArc(in,in,2*mid-in,2*mid-in,-63,3.06f*percent,false,paint);
+            paint.setStyle(Paint.Style.FILL);paint.setColor(0xffffa588);
+            c.save();c.rotate(-32,mid,in);c.drawOval(mid-dp(7),in-dp(3),mid+dp(7),in+dp(3),paint);c.restore();
+            paint.setTextAlign(Paint.Align.CENTER);paint.setTextSize(dp(17));paint.setTypeface(Typeface.DEFAULT_BOLD);
+            paint.setColor(percent>=95?RED:INK);
+            c.drawText(percent+"%",mid,mid-(paint.ascent()+paint.descent())/2,paint);
+        }
     }
 }

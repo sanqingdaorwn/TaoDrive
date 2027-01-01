@@ -67,7 +67,18 @@ partial class Desk {
             note.Anchor=AnchorStyles.Bottom|AnchorStyles.Left|AnchorStyles.Right;f.Controls.Add(note);
             var close=Btn(f,"关闭",588,592,110,()=>f.Close(),true);close.Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
             f.CancelButton=close;
-            var caption=TextAt(f,"找到版本索引后，仍需核验文件内容。",22,590,465,41,10,Grey,false);
+            var policy=Btn(f,"备份盘风险设置",22,592,195,()=>{
+                var s=Map(latest,"Storage");
+                string letter=S(s,"Letter"),serial=S(s,"Serial");
+                bool on=S(s,"IgnoreBackupRisk")=="True";
+                string question=on?"恢复默认保护？有告警时将暂停新备份。":
+                    "仅允许当前 "+letter+" 盘在告警时继续备份。已有到期计划可能立即执行。\\r\\n\\r\\n备份会回读校验，遇到读写错误会停止。风险盘仍可能丢失数据，请保留原件。";
+                if(letter.Length!=1||serial.Length!=8||working)return;
+                if(MessageBox.Show(f,question,on?"恢复保护":"忽略备份盘风险",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes)
+                    Send("backup-risk "+letter+" "+serial+(on?" off":" on"));
+            });
+            policy.Anchor=AnchorStyles.Bottom|AnchorStyles.Left;
+            var caption=TextAt(f,"",230,590,336,41,10,Grey,false);
             caption.Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Bottom;
             history.SelectedIndexChanged+=(s,e)=>{
                 if(history.SelectedItems.Count>0)note.Text=Convert.ToString(history.SelectedItems[0].Tag);
@@ -78,10 +89,14 @@ partial class Desk {
                 var task=Map(storage,"Task");var v=Map(storage,"Overview");var log=Map(storage,"Log");
                 var disk=Map(latest,"DiskHealth");
                 bool busy=S(task,"Running")=="True";
-                bool blocked=S(disk,"Hold")=="True"||S(v,"Blocked")=="True";
+                bool blocked=S(disk,"Hold")=="True"&&S(disk,"BackupException")!="True"||S(v,"Blocked")=="True";
+                bool ignore=S(storage,"IgnoreBackupRisk")=="True";
+                policy.Text=ignore?"忽略备份盘风险 · 开":"忽略备份盘风险 · 关";
+                policy.Enabled=!working&&storage.ContainsKey("IgnoreBackupRisk")&&(ignore||Map(storage,"Target").Count>0);
+                caption.Text=ignore?"开启后逐个回读，保留原件":"有风险时暂停新备份";
                 string target=S(storage,"Letter");
                 header.Text=(target==""?"":target+" 盘   ·   ")+IndexStatus(v);
-                header.ForeColor=Signal(blocked||S(v,"State")!="found");
+                header.ForeColor=Signal(S(disk,"TargetRisk")=="True"||blocked||S(v,"State")!="found");
                 plan.Text=S(v,"PlanHint")+(N(log,"Next")>0?"    ·    "+TaskTime(N(log,"Next")):"");
                 string message=S(disk,"Target")+(S(disk,"Warning")==""?"":"\r\n"+S(disk,"Warning"));
                 health.Text=message;health.AccessibleDescription=message;

@@ -43,20 +43,24 @@ final class Extras {
         });
     }
     void settings(LinearLayout p){
-        a.heading(p,"云盘与隐私");LinearLayout group=a.card(p);
-        a.info(group,DriveUi.NAS,"设备与独立空间","扫码添加、切换或移除连接",v->Spaces.choose(a));a.line(group);
-        a.info(group,DriveUi.SYNC,"IPv6 动态域名",Spaces.db(a).getString("ddns."+a.link.pin,"未配置 · 直连时自动记住新地址"),v->Spaces.domain(a));
-        a.info(group,DriveUi.KEY,"应用锁",Privacy.enabled(a)?"已启用":"系统密码、指纹或人脸",v->Privacy.configure(a));
-        a.info(group,Groups.FOLDER,"加密保险箱","独立密码 · 加密副本保存在 NAS",v->{if(!a.busy)box.menu();});
-        a.info(group,DriveUi.ME,"外观","跟随系统、浅色、深色",v->new AlertDialog.Builder(a).setTitle("外观").setItems(new String[]{"跟随系统","浅色","深色"},(d,i)->{
-            Privacy.prefs(a).edit().putInt("theme",i).apply();a.recreate();
-        }).show());
+        a.heading(p,"设备与隐私");LinearLayout group=a.card(p);
+        a.info(group,DriveUi.CLOUD,"设备与独立空间","添加和切换连接",v->Spaces.choose(a));a.separator(group);
+        a.info(group,DriveUi.SYNC,"IPv6 动态域名",Spaces.db(a).getString("ddns."+a.link.pin,"直连时自动记住新地址"),v->Spaces.domain(a));a.separator(group);
+        a.info(group,DriveUi.KEY,"应用锁",Privacy.enabled(a)?"已启用":"系统密码、指纹或人脸",v->Privacy.configure(a));a.separator(group);
+        a.info(group,DriveUi.SHIELD,"加密保险箱","独立密码 · 副本保存在 NAS",v->{if(!a.busy)box.menu();});
+        a.heading(p,"显示与播放");LinearLayout local=a.card(p);
+        String[] looks={"跟随系统","浅色","深色"};
+        int theme=Math.max(0,Math.min(2,Privacy.prefs(a).getInt("theme",0)));
+        a.info(local,DriveUi.PALETTE,"外观",looks[theme],v->a.choices("选择外观",looks,theme,false,i->{
+            if(theme!=i){Privacy.prefs(a).edit().putInt("theme",i).apply();a.recreate();}
+        }));a.separator(local);
+        a.info(local,DriveUi.TIME,"继续观看","从上次播放的位置继续",v->PlaybackHistory.show(a));a.separator(local);
+        a.info(local,DriveUi.LIB,"缩略图缓存","查看占用或清除当前空间缓存",v->cacheSettings());
+    }
+    void updates(LinearLayout p){
         int version=Spaces.db(a).getInt("new."+a.link.pin,0);
-        a.info(group,Groups.VIDEO,"继续观看","查看此空间尚未看完的视频",v->PlaybackHistory.show(a));a.line(group);
-        a.info(group,DriveUi.LIB,"缩略图缓存","查看占用或清除本空间缓存",v->cacheSettings());
-        a.line(group);
-        a.info(group,DriveUi.REFRESH,"检查更新",MobileUpdate.branch(a.link)+" "+MobileUpdate.installed(a.link)+(version>22?" · 有新版 "+version:" · 从 NAS 获取"),v->Spaces.update(a));
-        a.gap(p,12);
+        boolean fresh=version>MobileUpdate.RELEASE;
+        a.info(p,DriveUi.UPDATE,"检查更新",MobileUpdate.branch(a.link)+" "+MobileUpdate.installed(a.link)+(fresh?" · 新构建 "+version:""),v->Spaces.update(a));
     }
     boolean matches(Main.Cloud f){
         if(filter==0)return true;

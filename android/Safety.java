@@ -104,6 +104,7 @@ final class Safety {
             code.contains("复查")?"复查":code.endsWith("双份已验")?"双份":code.contains("待确认")?"待查":
             code.contains("单份")||code.equals("仅主盘")?"单份":code.equals("本轮未查")?"未查":compact;
         view.setText(grid&&a.columns()<=3&&!a.stacked()?code:shortCode);
+        view.setEllipsize(android.text.TextUtils.TruncateAt.END);
         view.setContentDescription(code);view.setTextColor(android.graphics.Color.WHITE);view.setBackground(a.bg(color,6));view.setVisibility(View.VISIBLE);
     }
     void refreshHealth(){
@@ -115,6 +116,7 @@ final class Safety {
                 if(!v.isEmpty()){if(s.length()>0)s.append('\n');s.append(v);}
             }
         }
+        if(s.length()>0){diskText.setBackground(a.bg(risk()?DriveUi.CAUTION:DriveUi.PALE,12));a.pad(diskText,11,10);}
         diskText.setText(s);diskText.setVisibility(s.length()>0?View.VISIBLE:View.GONE);
         diskText.setTextColor(risk()?DriveUi.RED:DriveUi.MUTED);
         if(release!=null){
@@ -125,14 +127,18 @@ final class Safety {
     void panel(LinearLayout parent){
         LinearLayout box=a.card(parent);a.pad(box,14,10);
         boolean owner=a.link!=null&&a.link.member.isEmpty();
-        a.titleRole(a.bold(box,owner?"文件安全":"个人库 · 副本检查",18,DriveUi.INK));a.gap(box,6);
+        LinearLayout title=a.row(box);
+        a.glyph(title,DriveUi.SHIELD,DriveUi.GREEN,21);
+        TextView name=a.bold(title,owner?"文件安全":"个人库 · 副本检查",18,DriveUi.INK);
+        a.titleRole(name);a.weight(name);a.margins(name,8,0,0,0);
+        a.action(title,"明细",v->details());a.gap(box,3);
         diskText=a.bold(box,"",13,DriveUi.MUTED);a.pad(diskText,0,5);
         line=a.txt(box,report,13,DriveUi.MUTED);if(a.busy)a.report=a.txt(box,a.status,12,DriveUi.GREEN);a.gap(box,4);
         LinearLayout line=a.row(box);
         button=a.action(line,caption(),v->inspect());a.weight(button);
         if(owner){release=a.action(line,"释放空间",v->choose());a.weight(release);}
         refreshHealth();
-        a.action(line,"明细",v->details());
+        a.line(box);a.gap(box,10);
         if(owner)originals.panel(box);
         a.action(box,"状态说明与清理规则",v->new AlertDialog.Builder(a).setTitle("文件安全状态")
             .setMessage("灰色 · 本机未确认归档\n蓝色 · 正在传输或原件核验\n原件已验 · 单独核对主库通过，备份另计\n黄色 · 仅主盘或尚未核验\n备份待确认 · 备份盘或索引不可读\n绿色 · 最近 24 小时内双份校验通过\n橙色 · 已验待复查，保留上轮结果\n紫色 · 正在修复备份\n红色 · 原件、备份或旧版核验异常\n曾有异常 · 来自往期报告，未证明当前仍损坏\n本轮未查 · 没有本次结论，磁盘保护时保留进度\n☁ · 没有匹配到可访问的手机原件\n\n状态是上次检查的记录。"+(owner?"释放前必须联网复查三份内容，只能经系统确认移入手机回收站。":"个人库可在 NAS 管理中心手动独立备份，手机端不支持清理原件。")).setPositiveButton("知道了",null).show());

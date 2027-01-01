@@ -97,7 +97,7 @@ partial class Desk:Form {
         var health=Map(latest,"DiskHealth");
         var storage=Map(latest,"Storage");
         var dest=Map(storage,"Target");
-        if(S(health,"Hold")!="True"){Send("backup");return;}
+        if(S(health,"Hold")!="True"||S(health,"BackupException")=="True"){Send("backup");return;}
         string drive=S(dest,"Letter"),serial=S(dest,"Serial");
         if(S(health,"TargetRisk")!="True"||S(health,"TargetOffline")=="True"||S(health,"MainRisk")=="True"||
            drive.Length!=1||serial.Length!=8||drive!=S(storage,"Letter")||serial!=S(storage,"Serial")){
@@ -135,9 +135,10 @@ partial class Desk:Form {
             var job=Map(s,"Task");
             working=S(d,"Checking")=="True"||S(d,"Busy")=="True";
             bool busy=S(d,"Busy")=="True";
-            bool blocked=S(signal,"Hold")=="True";
+            bool allowedRisk=S(signal,"BackupException")=="True";
+            bool blocked=S(signal,"Hold")=="True"&&!allowedRisk;
             string status=busy?FileProgress(job):blocked?"保护暂停":S(job,"Stage");
-            string note=busy?Counts(job):IndexStatus(view);
+            string note=busy?Counts(job):IndexStatus(view)+(allowedRisk?"   ·   风险盘允许备份":"");
             activity.Text="备份  "+(status==""?"待命":status)+(note==""?"":"   ·   "+note);
             activity.ForeColor=busy?Green:blocked||S(job,"Stage")=="未完成"?Signal(true):Ink;
             overviewLine.Text=S(view,"PlanHint")+(N(Map(s,"Log"),"Next")>0?"   ·   "+TaskTime(N(Map(s,"Log"),"Next")):"");
@@ -155,7 +156,7 @@ partial class Desk:Form {
             string warn=(S(s,"Warning")+" "+S(d,"Alert")).Trim();
             if(S(signal,"Risk")=="True"){
                 string cause=S(signal,"TargetRisk")=="True"?S(signal,"Target"):S(signal,"Main");
-                warn=cause+(busy&&S(job,"Kind")=="风险盘单次备份"?" · 本次写入不解除保护":" · 请保留原件");
+                warn=cause+(allowedRisk?" · 允许备份，请保留原件":busy&&S(job,"Kind")=="风险盘单次备份"?" · 本次写入不解除保护":" · 请保留原件");
             }else if(S(view,"State")=="missing"||S(view,"State")=="incomplete"||S(view,"State")=="changed"){
                 warn=S(view,"Hint")+"  "+warn;
             }
@@ -186,7 +187,7 @@ partial class Desk:Form {
     }
     const string runKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     Desk(bool silent){
-        Text="桃夭云盘 0.9.13  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
+        Text="桃夭云盘 0.9.14  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
         StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
         ClientSize=new Size(890,716);MinimumSize=new Size(750,560);AutoScroll=true;
         AutoScrollMinSize=new Size(888,684);

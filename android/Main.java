@@ -46,7 +46,7 @@ public class Main extends DriveUi {
     String status="",networkError="",pending,album="",pendingPin="";
     long pendingSize;
     ProgressBar transferBar;
-    TextView transferMetrics;
+    TextView transferMetrics,transferPercent;
     ScrollView sc;
     LinearLayout root,body;
     TextView badge,report,summary,summarySize;
@@ -201,6 +201,7 @@ public class Main extends DriveUi {
     }
     public void onBackPressed(){
         if(page==1&&selecting){endPicking();render(true);return;}
+        if(page==1&&focusGallery){focusGallery=false;render(true);return;}
         if(page==1&&inTrash){remote();return;}
         if(page!=0 && !registering){go(0);return;}
         if(busy){moveTaskToBack(true);return;}
@@ -306,9 +307,10 @@ public class Main extends DriveUi {
         badge.setText(checking?"连接中":online?"●  已直连":"重试连接");
         badge.setTextColor(online||checking?GREEN:RED);
         badge.setContentDescription(checking?"正在连接 NAS":online?"已直连，打开 NAS 归档":"未连接，点按重新连接 NAS");
-        badge.setBackground(touch(online||checking?MINT:CAUTION,20));
+        badge.setBackground(new android.graphics.drawable.InsetDrawable(touch(online||checking?MINT:CAUTION,20),0,dp(6),0,dp(6)));
     }
     void go(int dest){
+        if(dest!=1)focusGallery=false;
         if(dest==0||dest==3)updateStorage();
         endPicking();inTrash=false;page=dest;render(false);
         if(page!=0)refreshCloud(page==1&&cloudTab&&pendingCatalog>0);
@@ -332,10 +334,10 @@ public class Main extends DriveUi {
         sc=null;badge=report=summary=summarySize=thumbHint=null;auto=null;listView=null;
         setContentView(root);
         boolean intro=link==null||registering;
-        if(!intro){
-            LinearLayout head=row(root);pad(head,page==1?16:inset(),6);glyph(head,LEAF,GREEN,27);
-            TextView label=bold(head,new String[]{"桃夭云盘","相册","传输","我的"}[page],page==1?23:26,INK);
-            weight(label);titleRole(label);margins(label,8,0,4,0);
+        if(!intro&&page!=1){
+            LinearLayout head=row(root);pad(head,inset(),6);if(page==0)glyph(head,LEAF,GREEN,27);
+            TextView label=bold(head,new String[]{"桃夭云盘","相册","传输","我的"}[page],26,INK);
+            weight(label);titleRole(label);margins(label,page==0?8:0,0,4,0);
             badge=bold(head,"",13,GREEN);pad(badge,13,7);badge.setGravity(Gravity.CENTER);badge.setMinHeight(dp(48));asButton(badge);paintBadge();
             badge.setOnClickListener(v->{if(online){cloudTab=true;filter=-1;album=geoFilter="";go(1);}else{refreshCloud(true);toast("正在重新连接 NAS");}});
         }
@@ -353,7 +355,7 @@ public class Main extends DriveUi {
         }
         if(!intro){
             if(page==0)foot();
-            navigation();
+            if(page!=1||!focusGallery&&!selecting)navigation();
         }
     }
     void navigation(){
@@ -363,9 +365,10 @@ public class Main extends DriveUi {
         for(int i=0;i<4;i++){
             int target=i;boolean on=page==i;
             LinearLayout tab=col(tabs);weight(tab);tab.setGravity(Gravity.CENTER);pad(tab,1,4);
-            tab.setMinimumHeight(dp(52));tab.setBackground(touch(on?MINT:0,16));
+            tab.setMinimumHeight(dp(52));tab.setBackground(touch(0,16));
             int ink=on?GREEN:MUTED;
-            glyph(tab,HOME+i,ink,22);gap(tab,3);
+            View mark=glyph(tab,HOME+i,ink,24);mark.setLayoutParams(params(50,30));
+            pad(mark,14,4);if(on)mark.setBackground(bg(MINT,16));gap(tab,1);
             TextView txt=txt(tab,labels[i],12,ink);txt.setGravity(Gravity.CENTER);
             if(on)txt.setTypeface(Typeface.DEFAULT_BOLD);
             tab.setSelected(on);tab.setContentDescription(labels[i]);asButton(tab);
@@ -374,8 +377,9 @@ public class Main extends DriveUi {
         }
     }
     void intro(){
-        gap(body,30);glyph(body,LEAF,GREEN,51);gap(body,20);
-        bold(body,link==null?"桃夭云盘":"选择媒体访问范围",27,INK);
+        gap(body,26);View brand=glyph(body,LEAF,GREEN,78);pad(brand,14,14);
+        brand.setBackground(bg(night?PALE:0xffffede4,24));gap(body,20);
+        titleRole(bold(body,link==null?"桃夭云盘":"选择媒体访问范围",27,INK));
         gap(body,11);
         if(link==null){
             txt(body,"手机与 NAS 加密直连，原片存到自己的硬盘。",15,MUTED);
@@ -609,50 +613,64 @@ public class Main extends DriveUi {
                 if(!last){lastCloud=0;refreshCloud(true);scanLocal();}
                 if(page==2||page==0||page==1)render(true);
             }
-            if(last&&page==2&&report!=null){report.setText(Transfers.line);TransferRun.draw(transferBar,transferMetrics);}
+            if(last&&page==2&&report!=null){report.setText(Transfers.line);TransferRun.draw(transferBar,transferMetrics,transferPercent);}
             if(last||prefs.getString("manual","").equals("running"))ui.postDelayed(this,900);
         }
     };
     void watchTransfer(){ui.removeCallbacks(transferWatch);ui.postDelayed(transferWatch,450);}
     void transfers(){
-        LinearLayout c=card(body);pad(c,18,18);
-        bold(c,busy||Transfers.running?"正在传输":"备份记录",18,INK);gap(c,10);
+        LinearLayout c=card(body);pad(c,18,17);
         long time=prefs.getLong("reportTime",0);
-        report=txt(c,Transfers.running?Transfers.line:busy?status:prefs.getString("report","还没有备份记录"),15,GREEN);
-        transferBar=null;transferMetrics=null;
+        boolean paused=!Transfers.running&&!busy&&"paused".equals(prefs.getString("manual",""));
+        LinearLayout head=row(c);
+        View emblem=glyph(head,SYNC,GREEN,42);emblem.setBackground(bg(MINT,14));pad(emblem,10,10);
+        LinearLayout words=col(head);weight(words);margins(words,12,0,4,0);
+        titleRole(bold(words,busy||Transfers.running?"正在传输":paused?"传输已暂停":time>0?"上次传输":"尚无传输记录",18,INK));
+        gap(words,4);
+        txt(words,!Transfers.running&&!busy&&time>0?date(time):"手机  →  NAS",13,MUTED);
+        transferBar=null;transferMetrics=null;transferPercent=null;
+        if(Transfers.running){
+            transferPercent=bold(stacked()?c:head,"",25,GREEN);
+            transferPercent.setFontFeatureSettings("tnum");
+        }
+        gap(c,14);
+        report=txt(c,Transfers.running?Transfers.line:busy?status:prefs.getString("report","选择要归档的照片、视频或文件，开始第一次同步。"),15,INK);
+        report.setLineSpacing(dp(4),1f);
         if(Transfers.running){
             gap(c,8);
             transferBar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
             transferBar.setIndeterminate(true);
-            c.addView(transferBar,params(MATCH,10));
+            transferBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(PALE));
+            transferBar.setProgressTintList(android.content.res.ColorStateList.valueOf(GREEN));
+            transferBar.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(GREEN));
+            c.addView(transferBar,params(MATCH,14));gap(c,7);
             transferMetrics=txt(c,"正在准备队列…",13,MUTED);
-            TransferRun.draw(transferBar,transferMetrics);
+            TransferRun.draw(transferBar,transferMetrics,transferPercent);
         }
         Transfers.controls(this,c);
         TransferRun.issues(this,c);
         tools.retryButton(c);
-        if(!Transfers.running&&!busy&&time!=0){gap(c,6);txt(c,date(time),12,MUTED);}
-        gap(body,12);
+        if(!Transfers.running&&!busy&&!paused){gap(c,12);button(c,"立即同步",v->sync());}
+        heading(body,"传输设置");
         LinearLayout info=card(body);
         String scopes=Groups.title(Library.mask(prefs));
-        info(info,LIB,"备份范围",scopes.isEmpty()?"去首页选择":scopes,v->go(0));line(info);
-        info(info,SYNC,"定期备份",prefs.getBoolean("auto",false)?"已开启 · 仅非计费网络":"未开启",v->go(0));
+        info(info,LIB,"备份范围",scopes.isEmpty()?"去首页选择":scopes,v->go(0));separator(info);
+        info(info,TIME,"定期备份",prefs.getBoolean("auto",false)?"已开启 · 仅非计费网络":"未开启",v->go(0));
         if(prefs.contains("periodicReport")){
             txt(info,"上次定期备份 · "+date(prefs.getLong("periodicTime",0)),12,MUTED);
             txt(info,prefs.getString("periodicReport",""),13,MUTED);
         }
-        line(info);
-        info(info,SYNC,"手动上传",prefs.getBoolean("manualUnmetered",false)?"仅非计费网络":"允许移动数据",v->{
+        separator(info);
+        info(info,CLOUD,"手动上传",prefs.getBoolean("manualUnmetered",false)?"仅非计费网络":"允许移动数据",v->{
             if(Transfers.running||busy){toast("请在传输结束后调整");return;}
             new AlertDialog.Builder(this).setTitle("手动上传使用的网络")
               .setItems(new String[]{"允许移动数据与 Wi-Fi","仅非计费网络"},(d,i)->{
                   prefs.edit().putBoolean("manualUnmetered",i==1).apply();render(true);
               }).show();
         });
-        line(info);info(info,NAS,"NAS 文件",online?cloud.size()+" 个归档":checking?"正在连接":networkError,v->remote());
+        separator(info);info(info,NAS,"NAS 文件",online?cloud.size()+" 个归档":checking?"正在连接":networkError,v->remote());
         gap(body,18);
-        if(!Transfers.running&&!busy)button(body,"立即同步",v->sync());
-        else txt(body,"上传由后台任务执行，中断后可续传已接收的分块。",13,MUTED);
+        if(Transfers.running||busy)txt(body,"上传由后台任务执行，中断后可续传已接收的分块。",13,MUTED);
         action(body,"刷新连接",v->refreshCloud(true));
     }
     String accessText(int k){
@@ -681,33 +699,42 @@ public class Main extends DriveUi {
     }
     void openStorage(){if(link!=null&&!link.member.isEmpty()){toast("仅主用户可以设置存储与备份");return;}startActivity(new Intent(this,Storage.class));}
     void settings(){
-        extras.settings(body);
+        LinearLayout account=card(body);pad(account,16,12);
+        LinearLayout hero=row(account);
+        View mark=glyph(hero,LEAF,GREEN,52);pad(mark,9,9);mark.setBackground(bg(night?PALE:0xffffede4,18));
+        LinearLayout words=col(hero);weight(words);margins(words,14,0,0,0);
+        TextView role=bold(words,link.member.isEmpty()?"我的 NAS":"独立空间",20,INK);titleRole(role);gap(words,5);
+        shortText(txt(words,online?link.route()+" · "+link.host:checking?"正在连接 NAS":networkError,14,online?GREEN:MUTED));
+        hero.setMinimumHeight(dp(64));hero.setBackground(touch(0,12));asButton(hero);
+        hero.setOnClickListener(v->refreshCloud(true));hero.setContentDescription(role.getText()+"，"+(online?"已直连":"未连接")+"，点按刷新");
+        gap(account,10);separator(account);extras.updates(account);
+        heading(body,"归档与备份");
         LinearLayout c=card(body);
-        info(c,NAS,online?"P2P 直连":"连接状态",online?link.route()+" · "+link.host:checking?"连接中":networkError,v->refreshCloud(true));line(c);
-        info(c,NAS,"存储与备份",storageDetail,v->openStorage());line(c);
-        info(c,LIB,"NAS 文件","在线播放、另存到手机",v->remote());line(c);
+        info(c,NAS,"存储与备份",storageDetail,v->openStorage());separator(c);
+        info(c,LIB,"NAS 文件","在线播放、另存到手机",v->remote());separator(c);
         info(c,QR,"更换配对设备","新配对会重置备份设置",v->{
             if(busy||Transfers.running){toast("请等待当前传输完成");return;}
             new AlertDialog.Builder(this).setTitle("重新扫码配对？").setMessage("成功后会重置本机备份范围与定期任务。")
                 .setPositiveButton("扫码",(d,i)->scanQR()).setNegativeButton("取消",null).show();
         });
+        extras.settings(body);
         heading(body,"媒体与目录");LinearLayout m=card(body);
-        info(m,PHOTO,"照片 / 视频",accessText(PHOTO)+" / "+accessText(VIDEO),v->ask(true,false));line(m);
-        info(m,AUDIO,"音频",accessText(AUDIO),v->ask(false,true));line(m);
-        info(m,FOLDER,"自定义目录",Library.folderLabel(prefs)+" · 仅第一层",v->choose());line(m);
+        info(m,PHOTO,"照片 / 视频",accessText(PHOTO)+" / "+accessText(VIDEO),v->ask(true,false));separator(m);
+        info(m,AUDIO,"音频",accessText(AUDIO),v->ask(false,true));separator(m);
+        info(m,FOLDER,"自定义目录",Library.folderLabel(prefs)+" · 仅第一层",v->choose());separator(m);
         if(Build.VERSION.SDK_INT>=29){
             boolean geo=prefs.getBoolean("photoGeo",false)&&Library.granted(this,Catalog.PERMISSION);
-            info(m,PHOTO,"从照片补充拍摄地",geo?"已启用 · 点击关闭":"未启用 · 仅在同步所选照片时读取",v->{
+            info(m,LOCATION,"从照片补充拍摄地",geo?"已启用 · 点击关闭":"未启用 · 仅在同步所选照片时读取",v->{
                 if(geo){prefs.edit().putBoolean("photoGeo",false).apply();render(true);return;}
                 new AlertDialog.Builder(this).setTitle("补充照片拍摄地？").setMessage("同步时读取照片中已有的经纬度，保留两位小数后直传已配对 NAS。不会获取手机实时位置，也不会上传到地图服务。关闭后不会清除已保存的拍摄地。")
                   .setPositiveButton("继续",(d,i)->{
                       if(Library.granted(this,Catalog.PERMISSION)){prefs.edit().putBoolean("photoGeo",true).apply();render(true);}
                       else requestPermissions(new String[]{Catalog.PERMISSION},9);
                   }).setNegativeButton("取消",null).show();
-            });line(m);
+            });separator(m);
         }
         info(m,KEY,"系统权限设置","管理媒体授权和相机权限",v->systemSettings());
-        gap(body,15);txt(body,"桃夭云盘 0.9.13  ·  仅直连，无中继",13,MUTED);
+        gap(body,18);txt(body,"桃夭云盘 0.9.14   ·   P2P 直连",13,MUTED).setGravity(Gravity.CENTER);
         gap(body,8);report=txt(body,status,13,GREEN);
     }
     void remote(){tools.query="";tools.stars=false;cloudTab=true;filter=-1;album=geoFilter="";go(1);}
@@ -867,9 +894,7 @@ public class Main extends DriveUi {
     }
     void chooseLayout(){
         String[] choices={"文件列表","两列大图","九宫格 · 三列","四列小图","五列紧凑"};
-        new AlertDialog.Builder(this).setTitle((cloudTab?"NAS 归档":"手机相册")+" · 排布")
-            .setSingleChoiceItems(choices,columns()-1,(dialog,i)->{dialog.dismiss();layoutColumns(i+1);})
-            .setNegativeButton("关闭",null).show();
+        choices("相册排布",choices,columns()-1,true,i->layoutColumns(i+1));
     }
     final class Square extends FrameLayout {
         Square(){super(Main.this);}
@@ -1027,6 +1052,7 @@ public class Main extends DriveUi {
             ad.notifyDataSetChanged();
         }
     }
+    boolean focusGallery;
     void gallery(){
         // Cap the filter area in landscape and at large system text sizes.
         ScrollView controlScroll=new ScrollView(this){
@@ -1036,15 +1062,21 @@ public class Main extends DriveUi {
             }
         };
         root.addView(controlScroll,params(MATCH,WRAP));
-        LinearLayout head=col(null);pad(head,14,2);controlScroll.addView(head);
+        LinearLayout head=col(null);pad(head,14,4);controlScroll.addView(head);
+        LinearLayout mast=row(head);gap(head,2);
         controlScroll.setVerticalScrollBarEnabled(true);
-        LinearLayout segment=row(head);segment.setBackground(bg(PALE,15));pad(segment,3,3);
+        LinearLayout segment=row(mast);weight(segment);segment.setBackground(bg(PALE,16));pad(segment,3,3);
+        if(!inTrash&&!stacked()){
+            iconAction(mast,GRID+columns()-1,"排布，当前"+layoutName(),false,v->chooseLayout());
+        }
         for(int i=0;i<3;i++){
             final int target=i;
             boolean active=target==(!cloudTab?0:inTrash?2:1);
             TextView b=bold(segment,new String[]{"手机相册","NAS 归档","回收站"}[i],14,active?GREEN:MUTED);
             b.setGravity(Gravity.CENTER);b.setMinHeight(dp(48));weight(b);b.setSelected(active);asButton(b);
-            b.setBackground(touch(active?WHITE:0,11));
+            b.setBackground(touch(active?WHITE:0,13));
+            if(active)b.setElevation(dp(1));else b.setTypeface(Typeface.DEFAULT);
+            pad(b,1,6);
             b.setOnClickListener(v->{
                 if(active){
                     if(listView!=null)listView.setSelectionFromTop(0,0);
@@ -1055,11 +1087,11 @@ public class Main extends DriveUi {
             });
         }
         gap(head,3);
-        LinearLayout types=row(head);
+        LinearLayout types=stacked()?strip(head):row(head);
         for(int i=-1;i<4;i++){
             int k=i;TextView tab=txt(types,i<0?"全部":TYPES[i],14,i==filter?GREEN:MUTED);
-            tab.setGravity(Gravity.CENTER);weight(tab);tab.setMinHeight(dp(48));tab.setSelected(i==filter);asButton(tab);tab.setBackground(touch(0,13));
-            if(i==filter){tab.setTypeface(Typeface.DEFAULT_BOLD);tab.setBackground(touch(MINT,13));}
+            tab.setGravity(Gravity.CENTER);if(stacked()){tab.setMinWidth(dp(56));pad(tab,8,0);}else weight(tab);tab.setMinHeight(dp(48));tab.setSelected(i==filter);asButton(tab);tab.setBackground(touch(0,13));
+            if(i==filter){tab.setTypeface(Typeface.DEFAULT_BOLD);tab.setBackground(new android.graphics.drawable.InsetDrawable(touch(MINT,21),dp(3),dp(6),dp(3),dp(6)));}
             tab.setOnClickListener(v->{
                 if(k==filter&&listView!=null){listView.setSelectionFromTop(0,0);return;}
                 endPicking();filter=k;album=geoFilter="";render(false);
@@ -1113,12 +1145,12 @@ public class Main extends DriveUi {
             int order=prefs.getInt("localOrder",0);
             String[] titles={"拍摄时间 ↓","拍摄时间 ↑","大小 ↓","大小 ↑"};
             LinearLayout bar=strip(head);
-            action(bar,layoutName(),v->chooseLayout());
-            if(!selecting&&!selected.isEmpty())action(bar,"多选",v->startPicking(null));
+            if(stacked())action(bar,layoutName(),v->chooseLayout());
+            if(!selected.isEmpty())action(bar,"多选",v->startPicking(null));
             weight(txt(bar,"",13,MUTED));
-            action(bar,titles[order]+"  ▾",v->new AlertDialog.Builder(this).setTitle("本机排序")
-                .setSingleChoiceItems(new String[]{"拍摄时间 · 最新在前","拍摄时间 · 最早在前","大小 · 从大到小","大小 · 从小到大"},
-                 order,(d,i)->{d.dismiss();prefs.edit().putInt("localOrder",i).apply();render(false);}).show());
+            action(bar,titles[order]+"  ▾",v->choices("本机排序",
+                new String[]{"拍摄时间 · 最新在前","拍摄时间 · 最早在前","大小 · 从大到小","大小 · 从小到大"},
+                order,false,i->{prefs.edit().putInt("localOrder",i).apply();render(false);}));
             selected.sort((x,y)->{
                 Library.Doc a=(Library.Doc)x,b=(Library.Doc)y;
                 if(order>=2){
@@ -1130,19 +1162,34 @@ public class Main extends DriveUi {
                 return order==1?Long.compare(l,r):Long.compare(r,l);
             });
         }
-        LinearLayout sub=row(head);
-        pickCount=shortText(txt(sub,count(selected.size())+" 个 · "+size(bytes),13,MUTED));
-        weight(pickCount);
+        if(selected.isEmpty()){focusGallery=false;if(selecting)endPicking();}
+        boolean focused=focusGallery;
+        if(!selected.isEmpty()&&focused&&cloudTab&&!online) {
+            TextView cached=txt(root,"离线浏览 · 仅展示缓存",13,RED);cached.setGravity(Gravity.CENTER);
+        }
+        if(focused||selecting)controlScroll.setVisibility(View.GONE);
+        LinearLayout sub=row(root);pad(sub,14,1);sub.setMinimumHeight(dp(50));
+        LinearLayout caption=col(sub);weight(caption);
+        int currentSort=prefs.getInt(cloudTab?"cloudOrder":"localOrder",0);
+        boolean dated=!inTrash&&!selecting&&!selected.isEmpty()&&(currentSort<2||cloudTab&&currentSort==3);
+        TextView dateLine=dated?shortText(bold(caption,"",17,INK)):null;
+        if(dated){titleRole(dateLine);gap(caption,2);}
+        pickCount=shortText(txt(caption,count(selected.size())+" 个 · "+size(bytes),selecting?15:13,selecting?INK:MUTED));
+        if(!selecting&&!inTrash&&!selected.isEmpty()){
+            if(focused&&!cloudTab)action(sub,"多选",v->startPicking(null));
+            if(focused)iconAction(sub,GRID+columns()-1,"选择排布",false,v->chooseLayout());
+            iconAction(sub,focused?COLLAPSE:EXPAND,focused?"退出专注浏览":"专注浏览",focused,v->{focusGallery=!focused;render(true);});
+        }
         if(selecting)pickControls(sub,selected);
         if(cloudTab){
             if(!selecting){
-                if(!inTrash)action(sub,layoutName(),v->chooseLayout());
+                if(!inTrash&&stacked()&&!focused)action(sub,layoutName(),v->chooseLayout());
                 if(supportsTrash&&!selected.isEmpty())action(sub,"多选",v->startPicking(null));
-                action(sub,"刷新",v->{oldNas=false;updateHint();VideoCovers.retry();refreshCloud(true);retryVisible();});
+                if(!focused)iconAction(sub,REFRESH,"刷新归档",false,v->{oldNas=false;updateHint();VideoCovers.retry();refreshCloud(true);retryVisible();});
             }
             thumbHint=txt(head,"",13,RED);updateHint();
         }
-        else if(selecting){ /* Selection controls above replace the album menu. */ }
+        else if(selecting||focused){ /* Keep the action row compact. */ }
         else if(filter==FOLDER)action(sub,"选择目录",v->choose());
         else if(filter>=0&&Library.access(this,filter)==0)action(sub,"授权",v->ask(filter!=AUDIO,filter==AUDIO));
         else {
@@ -1164,20 +1211,27 @@ public class Main extends DriveUi {
                     "尚未授权媒体访问，请前往「我的」设置":"这个范围内还没有文件";
             boolean filtered=cloudTab&&!inTrash&&(!tools.query.isEmpty()||tools.stars||!album.isEmpty()||!geoFilter.isEmpty()||extras.filter>0);
             if(filtered&&online&&!checking)empty="没有符合这些条件的归档";
-            TextView t=txt(head,empty,15,MUTED);t.setGravity(Gravity.CENTER);pad(t,8,12);
-            if(filtered)action(head,"清除搜索和筛选",v->tools.clear());
-            else if(cloudTab&&!online&&!checking)action(head,"重新连接",v->refreshCloud(true));
+            sub.setVisibility(View.GONE);
+            LinearLayout placeholder=col(root);weight(placeholder);placeholder.setGravity(Gravity.CENTER);pad(placeholder,24,8);
+            ScrollView messages=new ScrollView(this);placeholder.addView(messages,params(MATCH,WRAP));
+            LinearLayout center=col(null);messages.addView(center);center.setGravity(Gravity.CENTER);
+            View art=glyph(center,filtered?FIND:inTrash?FOLDER:cloudTab?CLOUD:LIB,GREEN,62);
+            pad(art,16,16);art.setBackground(bg(MINT,21));gap(center,14);
+            TextView t=bold(center,empty,17,INK);t.setGravity(Gravity.CENTER);pad(t,8,6);
+            if(filtered)action(center,"清除搜索和筛选",v->tools.clear());
+            else if(cloudTab&&!online&&!checking)action(center,"重新连接",v->refreshCloud(true));
         }
         if(columns()>1){
             GridView grid=new GridView(this);grid.setNumColumns(columns());
             grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
-            grid.setHorizontalSpacing(dp(3));grid.setVerticalSpacing(dp(3));grid.setPadding(dp(4),0,dp(4),dp(12));
+            grid.setHorizontalSpacing(dp(2));grid.setVerticalSpacing(dp(2));grid.setPadding(dp(2),0,dp(2),dp(12));
             listView=grid;
         }else{
             ListView rows=new ListView(this);rows.setDivider(null);rows.setPadding(dp(16),0,dp(16),dp(12));
             listView=rows;
         }
         listView.setClipToPadding(false);root.addView(listView,params(MATCH,0));weight(listView);
+        if(selected.isEmpty())listView.setVisibility(View.GONE);
         FilesAdapter adapter=new FilesAdapter(selected);
         listView.setRecyclerListener(v->{
             if(v.getTag() instanceof FilesAdapter.Holder){
@@ -1197,7 +1251,7 @@ public class Main extends DriveUi {
                         int group=adapter.dates.groups[start];
                         if(lastGroup!=group){
                             lastGroup=group;
-                            pickCount.setText(adapter.dates.labels[group]+" · "+count(total)+" 个");
+                            if(dateLine!=null)dateLine.setText(adapter.dates.labels[group]);
                         }
                     }
                 }
@@ -1259,7 +1313,8 @@ public class Main extends DriveUi {
         Map<String,PlaybackHistory.Mark> history=cloudTab&&!inTrash?PlaybackHistory.load(Main.this,link):Collections.emptyMap();
         FilesAdapter(List<Object> files){
             items=files;
-            dates=new AlbumTools.Dates(files,prefs.getInt("cloudOrder",0),tools.period,cloudTab&&!inTrash);
+            int order=prefs.getInt(cloudTab?"cloudOrder":"localOrder",0);
+            dates=new AlbumTools.Dates(files,order,cloudTab?tools.period:2,!inTrash&&(cloudTab||order<2));
         }
         public Object[] getSections(){return dates.labels;}
         public int getPositionForSection(int n){return n>=0&&n<dates.starts.length?dates.starts[n]:0;}
@@ -1285,15 +1340,21 @@ public class Main extends DriveUi {
                 }
             }
         }
+        void imageLoaded(Holder h){
+            if(!grid||keepLabel)return;
+            h.title.setVisibility(View.GONE);
+            FrameLayout.LayoutParams params=(FrameLayout.LayoutParams)h.security.getLayoutParams();
+            if(params.bottomMargin!=dp(6)){params.bottomMargin=dp(6);h.security.setLayoutParams(params);}
+        }
         void videoBadge(Holder h,Cloud f){
             String key=source.pin+"-"+f.id;
             String duration=VideoCovers.duration(key);
             Bitmap fallback=VideoCovers.rendered.get(key);
             if(fallback!=null&&h.img.getTag()==f){
                 cache.put(key,fallback);h.img.setImageBitmap(fallback);h.symbol.setVisibility(View.INVISIBLE);
-                if(grid&&!keepLabel)h.title.setVisibility(View.GONE);
+                imageLoaded(h);
             }
-            h.video.setText(grid?"▶"+(duration.isEmpty()?"":" "+duration):"▶");
+            h.video.setText(grid&&!selecting&&columns()<5?"▶"+(duration.isEmpty()?"":" "+duration):"▶");
             h.video.setVisibility(View.VISIBLE);
             PlaybackHistory.Mark mark=history.get(f.id);
             boolean seen=f.id.equals(lastVideo)&&!inTrash;
@@ -1309,7 +1370,9 @@ public class Main extends DriveUi {
                 h.watchedBar.setContentDescription("播放至 "+mark.label());
                 h.watchedBar.setVisibility(View.VISIBLE);
             }else if(h.watchedBar!=null)h.watchedBar.setVisibility(View.GONE);
-            h.watched.setVisibility(seen?View.VISIBLE:View.GONE);
+            boolean room=grid&&columns()<=2&&!stacked();
+            h.watched.setVisibility(seen&&room&&!selecting?View.VISIBLE:View.GONE);
+            if(seen&&!room&&!selecting){h.video.setBackground(bg(FILL,6));h.video.setContentDescription("刚看过 "+duration);}
             if(!grid&&f.expiresAt==0){
                 String at=prefs.getInt("cloudOrder",0)==3?"上传 · "+date(f.uploaded):f.stamp();
                 h.when.setText(mark!=null?"已播 "+mark.label()+"  ·  "+at:(duration.isEmpty()?"":duration+"  ·  ")+at);
@@ -1324,8 +1387,8 @@ public class Main extends DriveUi {
                     old.setLayoutParams(new AbsListView.LayoutParams(MATCH,WRAP));
                 }else{
                     LinearLayout wrap=col(null);old=wrap;
-                    LinearLayout r=row(wrap);pad(r,11,11);r.setBackground(touch(WHITE,14));gap(wrap,7);
-                    h.slot=new FrameLayout(Main.this);r.addView(h.slot,params(54,54));
+                    LinearLayout r=row(wrap);pad(r,10,9);r.setBackground(touch(WHITE,17));gap(wrap,5);
+                    h.slot=new FrameLayout(Main.this);r.addView(h.slot,params(70,70));
                     LinearLayout words=col(r);weight(words);margins(words,12,0,4,0);
                     h.title=shortText(bold(words,"",15,INK));gap(words,4);
                     h.info=shortText(txt(words,"",13,MUTED));gap(words,2);h.when=shortText(txt(words,"",12,MUTED));
@@ -1343,15 +1406,15 @@ public class Main extends DriveUi {
                 corner.setMargins(dp(3),dp(3),dp(3),dp(3));h.slot.addView(h.tick,corner);
                 if(grid){
                     h.title=shortText(txt(null,"",11,INK));h.title.setGravity(Gravity.CENTER);
-                    h.title.setTextColor(Color.WHITE);h.title.setBackgroundColor(0x990e201e);pad(h.title,4,5);
+                    h.title.setTextColor(Color.WHITE);h.title.setBackgroundColor(0xc112201e);pad(h.title,4,5);
                     h.slot.addView(h.title,new FrameLayout.LayoutParams(MATCH,WRAP,Gravity.BOTTOM));
                 }
                 h.security=bold(null,"",11,Color.WHITE);h.security.setSingleLine();pad(h.security,4,2);
                 FrameLayout.LayoutParams sec=new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.BOTTOM|Gravity.START);
-                sec.setMargins(dp(2),0,0,dp(grid&&keepLabel?26:3));h.slot.addView(h.security,sec);
-                h.watched=bold(null,grid&&columns()<4?"刚看过":"看过",11,Color.WHITE);pad(h.watched,5,3);h.watched.setBackground(bg(FILL,6));
-                FrameLayout.LayoutParams mark=new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.BOTTOM|Gravity.END);
-                mark.setMargins(0,0,dp(3),dp(grid&&keepLabel?26:3));h.slot.addView(h.watched,mark);
+                sec.setMargins(dp(2),0,0,dp(grid&&keepLabel?28:6));h.slot.addView(h.security,sec);
+                h.watched=bold(null,"刚看过",11,Color.WHITE);pad(h.watched,5,3);h.watched.setBackground(bg(FILL,6));
+                FrameLayout.LayoutParams mark=new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.TOP|Gravity.END);
+                mark.setMargins(0,dp(3),dp(3),0);h.slot.addView(h.watched,mark);
             }else h=(Holder)old.getTag();
             Object o=items.get(pos);
             Library.Doc doc=o instanceof Library.Doc?(Library.Doc)o:null;
@@ -1360,6 +1423,9 @@ public class Main extends DriveUi {
             int kind=doc==null?f.kind:doc.type()==FOLDER?typeOf(name):doc.type();
             long time=f==null?(doc.captured>0?doc.captured:doc.modified):f.time;
             boolean checked=selecting&&picked.contains(pickKey(o));
+            FrameLayout.LayoutParams placement=(FrameLayout.LayoutParams)h.security.getLayoutParams();
+            placement.bottomMargin=dp(grid&&(keepLabel||kind>=AUDIO||columns()<=3&&!stacked()&&!selecting)?28:6);
+            h.security.setLayoutParams(placement);
             safety.badge(h.security,f,doc,grid);
             h.slot.setContentDescription(name+"，"+size(f==null?doc.size:f.size)+(selecting?(checked?"，已选":"，未选"):
                 h.security.getVisibility()==View.VISIBLE?"，"+h.security.getContentDescription():""));
@@ -1368,7 +1434,7 @@ public class Main extends DriveUi {
             boolean starred=f!=null&&!inTrash&&tools.favorites().contains(f.id);
             h.title.setText((starred?"★  ":"")+name);
             if(grid){
-                h.title.setVisibility(View.VISIBLE);
+                h.title.setVisibility(keepLabel||kind>=AUDIO||columns()<=3&&!stacked()&&!selecting?View.VISIBLE:View.GONE);
                 if(f!=null&&prefs.getInt("cloudOrder",0)==2)h.title.setText(f.location());
                 if(f!=null&&prefs.getInt("cloudOrder",0)>=5)h.title.setText(size(f.size));
                 if(doc!=null&&keepLabel)h.title.setText(size(doc.size));
@@ -1381,16 +1447,17 @@ public class Main extends DriveUi {
                 h.info.setText((f==null?doc.album:prefs.getInt("cloudOrder",0)==2?f.location():f.folder())+"   ·   "+size(f==null?doc.size:f.size));
             h.when.setText(f==null?(time>0?date(time):""):prefs.getInt("cloudOrder",0)==3?"上传 · "+date(f.uploaded):f.stamp());
             }
+            h.video.setBackground(bg(0xc6131a1d,6));h.video.setContentDescription(null);
             h.video.setVisibility(View.GONE);h.watched.setVisibility(View.GONE);
             if(h.watchedBar!=null)h.watchedBar.setVisibility(View.GONE);
             final boolean movie=f!=null&&kind==VIDEO&&f.expiresAt==0;
             if(movie)videoBadge(h,f);
             else if(doc!=null&&kind==VIDEO){
                 String length=doc.duration>0?VideoCovers.time(doc.duration):"";
-                h.video.setText(grid&&!length.isEmpty()?"▶ "+length:"▶");h.video.setVisibility(View.VISIBLE);
+                h.video.setText(grid&&!selecting&&columns()<5&&!length.isEmpty()?"▶ "+length:"▶");h.video.setVisibility(View.VISIBLE);
                 if(!grid&&!length.isEmpty())h.when.setText(length+"  ·  "+h.when.getText());
             }
-            h.slot.setBackground(bg(night?PALE:Groups.PALE[kind],grid?4:11));
+            h.slot.setBackground(bg(night?PALE:Groups.PALE[kind],grid?2:13));
             if(h.symbol==null||!Integer.valueOf(kind).equals(h.symbol.getTag())){
                 if(h.symbol!=null)h.slot.removeView(h.symbol);
                 h.symbol=new Glyph(kind,night?GREEN:TINT[kind]);h.symbol.setTag(kind);
@@ -1403,7 +1470,7 @@ public class Main extends DriveUi {
                 String key=f!=null?source.pin+"-"+f.id:doc.uri+"|"+doc.modified+"|"+doc.size;
                 Bitmap hit=cache.get(key);
                 if(hit==null&&movie)hit=VideoCovers.rendered.get(key);
-                if(hit!=null){h.img.setImageBitmap(hit);h.symbol.setVisibility(View.INVISIBLE);if(grid&&!keepLabel)h.title.setVisibility(View.GONE);}
+                if(hit!=null){h.img.setImageBitmap(hit);h.symbol.setVisibility(View.INVISIBLE);imageLoaded(h);}
                 else {
                     final android.os.CancellationSignal signal=new android.os.CancellationSignal();
                     h.signal=signal;h.loader=movie?covers:thumbs;
@@ -1425,7 +1492,7 @@ public class Main extends DriveUi {
                                 if(live()&&version==galleryVersion&&h.img.getTag()==o&&!signal.isCanceled()){
                                     h.img.setImageBitmap(bm);h.symbol.setVisibility(View.INVISIBLE);
                                     if(movie)videoBadge(h,f);
-                                    if(grid&&!keepLabel)h.title.setVisibility(View.GONE);
+                                    imageLoaded(h);
                                 }
                             });
                         }
@@ -1460,7 +1527,7 @@ public class Main extends DriveUi {
         final int starIndex=actions.length;
         actions=Arrays.copyOf(actions,starIndex+1);
         actions[starIndex]=tools.favorites().contains(f.id)?"取消收藏":"加入收藏";
-        new AlertDialog.Builder(this).setTitle(f.name).setItems(actions,(d,i)->{
+        choices(f.name,actions,-1,false,i->{
             if(i==starIndex){tools.mark(Collections.singletonList(f));return;}
             if(i==moveIndex&&i!=starIndex){confirmChanges(Collections.singletonList(f),false);return;}
             if(i==0)preview(f);
@@ -1472,7 +1539,7 @@ public class Main extends DriveUi {
             }
             if(i==2)new AlertDialog.Builder(this).setTitle(f.name).setMessage(f.description()+"\n上传 · "+date(f.uploaded)+"\n"+size(f.size)+safety.fileDetail(f.id)).setPositiveButton("关闭",null).show();
             if(i==3)clean(f,matches.get(0));
-        }).show();
+        });
     }
     void clean(Cloud f,Library.Doc doc){
         if(!f.id.equals(safety.matches().get(doc.uri.toString()))){

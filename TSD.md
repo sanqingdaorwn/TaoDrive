@@ -1,13 +1,21 @@
-﻿# 桃夭云盘 0.9.13 · 技术交接与文件索引
+﻿# 桃夭云盘 0.9.14 · 技术交接与文件索引
 
 ## 1. 版本与新增入口
 
-以 0.9.12 交付工程为基础，沿用多用户、直连、管理端与回收站修复。源码路径相对工程目录，安装包及恢复边界见《使用与交接》。手机客户端版本号 22，包名 cn.taodrive，独立预览包为 cn.taodrive.preview091。
+以 0.9.13 交付工程为基础，沿用多用户、直连、管理端与回收站修复。源码路径相对工程目录，安装包及恢复边界见《使用与交接》。手机客户端版本号 23，包名 cn.taodrive，独立预览包为 cn.taodrive.preview091。
 
 - client/Client.cs 管理账号、筛选、文件夹拖入、预览与传输重试。client/DriveApi.cs 负责凭据保存、配对、接口请求和传输校验。client/TaoClient.ico 为图标。release/TaoClient.exe 可独立运行。
 - desktop/Users.cs 管理用户与备份，server/users.go 在同一端口按用户标识路由并检查完整凭据。管理指令由本机控制通道发起。主库位于 TaoVault，普通用户位于 TaoUsers/<用户编号>，账号表在 Catalog/Library.sqlite，不可当缓存删除。member.go 负责普通用户独立备份和恢复，主库任务不包含普通用户。
 - 手机首页通过 android/Safety.java 和 ReplicaClient.java 发出任务指令并缓存报告。server/checks.go 与 internal/storage/review.go 在服务端执行。每个账号各自保存结果，TLS 证书相同也不代表相同账号。旧手机检查服务已移出 APK，历史源码和相应的旧用例在 qa/Legacy-*.java.txt。
 - QA 源码包括 server/users_test.go、server/internal/pool/users_test.go、server/windows_client_test.go、qa/ClientFlow.cs、qa/control_flow.py、qa/SafetyFlowTest.java。qa/windows-tests.ps1 和 qa/android-tests.ps1 为历史测试入口。
+
+### 0.9.14 内页与风险策略
+
+- android/DriveUi.java 实现容量环、双色图标、面板和选中态。Main.java 和 AlbumTools.java 管理专注浏览、位置、日期、排序和排布。文件详情与播放分别在 PhotoView.java 和 Player.java。Extras.java 提供分组设置。TransferRun.java 计算已处理比例。
+- desktop/Advanced.cs 的管理功能使用纵向选项卡。BackupWindow.cs 与 android/Storage.java 分别提供本机和主用户策略入口，client/Client.cs 更新列表与键盘焦点。
+- server/internal/storage/disk.go 的 RiskVolume 只记录被授权的备份卷组合。manager.go 接收 risk-on 与 risk-off，切换策略不重算已有计划，换卷重选时清除。monitor.go 将桌面命令传给同一入口。
+- health.go 保持原有 Hold 和 Allowed，BackupException 仅影响备份。manager.go 和 member.go 将受控的备份交给 riskRun，在 snapshot.go 中复用逐项回读与校验。overview.go 单独计算备份是否暂停。实际读写错误仍会使任务未完成，不自动清除文件。
+- 公开发行包默认不启用忽略风险。运行时的盘符、卷标识和配置不属于源码包。
 
 ### 0.9.13 备份实况和相册整理
 
@@ -229,4 +237,4 @@ Windows x64 环境需 .NET Framework 4.8、Go 1.26.4、JDK 17、Android SDK plat
 - **备份不是目录复制。** TaoDriveBackup 中 Objects 存内容，Snapshots 存各版本索引。保留数 0 表示全部保留。整理后 Retired 仍占空间，支持撤回整理。只读属性不能抵御有权限的恶意修改。历史恢复会生成 Recovered-日期时间 目录，避免直接覆盖在用库。
 - **绿色仅代表近期检查结果。** 灰色为未确认，蓝色为传输中，黄色为待核验，绿色为近期核验通过，红色为异常，云端标记说明当前授权范围内未匹配到手机原件。释放空间必须重新读取手机原件、NAS 原件和独立备份盘副本核对 SHA-256。任一不可读、版本不匹配或离线都应停止该文件的清理。只有 Android 11 及以上支持的媒体库项目，才请求用户通过系统确认移入手机回收站。不得把缓存状态、重复文件记录、同盘分类或已上传当作双盘备份证明。
 - **要区分手机清理、NAS 删除与备份整理。** 三条路径各有独立作用范围。仍参加 Syncthing 双向同步的手机文件，删除可能经其他软件传播。保留主动确认，禁止自动删除唯一副本。
-- **交付状态。** 0.9.13 已编译打包，按用户要求未进行实机、吞吐、备份恢复或升级验收。历史测试代码和缓存不代表测试通过。后续开发默认维持纯 P2P、兼容现有库，未经用户授权不连接生产 NAS、执行测试或清理资料。
+- **交付状态。** 0.9.14 已编译打包，按用户要求未进行实机、吞吐、备份恢复或升级验收。历史测试代码和缓存不代表测试通过。后续开发默认维持纯 P2P、兼容现有库，未经用户授权不连接生产 NAS、执行测试或清理资料。

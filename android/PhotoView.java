@@ -20,7 +20,7 @@ final class PhotoView extends Dialog {
     private final Main owner;
     private final Link source;
     private final ArrayList<Main.Cloud> photos=new ArrayList<>();
-    private final TextView title,detail,star,original,prev,next;
+    private final TextView title,detail,taken,star,original,prev,next;
     private final ZoomPhoto image;
     private final FrameLayout viewport;
     private final LinearLayout bar,bottom;
@@ -45,12 +45,12 @@ final class PhotoView extends Dialog {
             photos.add((Main.Cloud)o);
         int start=photos.indexOf(first);
         if(start<0){photos.clear();photos.add(first);start=0;}
-        LinearLayout root=a.col(null);root.setBackgroundColor(0xff0b1415);
+        LinearLayout root=a.col(null);root.setBackgroundColor(0xff0b1011);
         root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),
             i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
-        bar=a.row(root);a.pad(bar,5,4);
+        bar=a.row(root);a.pad(bar,6,3);bar.setBackgroundColor(0xff151e20);
         control(bar,"关闭",v->dismiss());
-        title=a.shortText(a.txt(bar,"",15,Color.WHITE));a.weight(title);title.setGravity(Gravity.CENTER);
+        title=a.shortText(a.bold(bar,"",16,Color.WHITE));a.weight(title);title.setGravity(Gravity.CENTER);title.setFontFeatureSettings("tnum");
         star=control(bar,"☆",v->{
             String id=item().id;
             android.content.SharedPreferences prefs=a.tools.favorites();
@@ -79,22 +79,28 @@ final class PhotoView extends Dialog {
                 bar.setVisibility(v);bottom.setVisibility(v);
             }
             public void zoomChanged(float f){
-                if(zoom!=null)zoom.setText(f>1.001f?String.format(Locale.CHINA,"还原 %.1f×",f):"放大");
+                if(zoom!=null){
+                    zoom.setText(f>1.001f?String.format(Locale.CHINA,"%.1f×",f):"放大");
+                    zoom.setContentDescription(f>1.001f?"还原图片大小":"放大图片");
+                }
             }
         });
         viewport.addView(image,new FrameLayout.LayoutParams(-1,-1));
-        bottom=a.col(root);a.pad(bottom,7,5);
+        bottom=a.col(root);a.pad(bottom,10,8);bottom.setBackgroundColor(0xff151e20);
+        taken=a.shortText(a.bold(bottom,"",16,Color.WHITE));taken.setGravity(Gravity.CENTER);
+        a.gap(bottom,4);
         detail=a.txt(bottom,"",13,0xffc5d8d1);detail.setGravity(Gravity.CENTER);
         detail.setMaxLines(3);detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        LinearLayout footer=a.row(bottom);footer.setGravity(Gravity.CENTER);
+        a.gap(bottom,9);LinearLayout footer=a.stacked()?a.strip(bottom):a.row(bottom);
+        footer.setBackground(a.bg(0xff243133,18));footer.setGravity(Gravity.CENTER);
         prev=control(footer,"上一张",v->animateTo(-1));
         zoom=control(footer,"放大",v->image.toggle());
         original=control(footer,"原图",v->{if(!loading)fetch(item().size<=ORIGINAL_LIMIT);});
         next=control(footer,"下一张",v->animateTo(1));
         for(int i=0;i<footer.getChildCount();i++){
-            TextView v=(TextView)footer.getChildAt(i);a.weight(v);v.setSingleLine();v.setGravity(Gravity.CENTER);
-            v.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
-            a.pad(v,2,9);
+            TextView v=(TextView)footer.getChildAt(i);
+            if(!owner.stacked())a.weight(v);
+            v.setGravity(Gravity.CENTER);v.setTextSize(14);a.pad(v,owner.stacked()?10:2,9);
         }
         setContentView(root);setOnDismissListener(d->dispose());
         show();load(start,null);
@@ -177,6 +183,7 @@ final class PhotoView extends Dialog {
         prev.setEnabled(pos>0);next.setEnabled(pos+1<photos.size());
         prev.setAlpha(prev.isEnabled()?1f:.35f);next.setAlpha(next.isEnabled()?1f:.35f);
         title.setText((pos+1)+" / "+photos.size());updateStar();
+        taken.setText(f.stamp());
         image.display(cover==null?owner.cache.get(source.pin+"-"+f.id):cover,true);
         bindSides();
         boolean metered=true;
@@ -218,7 +225,7 @@ final class PhotoView extends Dialog {
                     loading=false;
                     original.setText(full?"原图已验":f.size>ORIGINAL_LIMIT?"高清图":"原图 "+Main.size(f.size));
                     original.setEnabled(!full&&f.size<=ORIGINAL_LIMIT);original.setAlpha(original.isEnabled()?1f:.65f);
-                    detail.setText(f.name+"  ·  "+Main.size(f.size)+"\n"+f.description());
+                    detail.setText(f.name+"  ·  "+Main.size(f.size)+"\n"+f.folder()+(f.place.isEmpty()?"":"  ·  "+f.place));
                 });
             }catch(Exception|OutOfMemoryError e){
                 owner.ui.post(()->{

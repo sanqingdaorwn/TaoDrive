@@ -122,6 +122,11 @@ public final class Storage extends DriveUi {
             state=headline(o);
             if("blocked".equals(o.optString("Plan")))state+=o.optBoolean("Due")?" · 计划已到期，保护暂停":" · 自动备份暂停";
             else if(o.optBoolean("Blocked")&&!"unset".equals(o.optString("State")))state+=" · 保护暂停";
+            else if(j.optJSONObject("DiskHealth")!=null&&j.optJSONObject("DiskHealth").optBoolean("BackupException")){
+                state+=" · 风险盘允许备份";
+                JSONArray records=log==null?null:log.optJSONArray("Records");
+                if(records!=null&&records.optJSONObject(0)!=null&&!records.optJSONObject(0).optBoolean("OK"))state+=" · 上次未完成";
+            }
             else if(o.optBoolean("Due"))state+=" · 等待执行";
             else if(log!=null&&log.optJSONArray("Records")!=null&&log.optJSONArray("Records").optJSONObject(0)!=null&&
                 !log.optJSONArray("Records").optJSONObject(0).optBoolean("OK"))state+=" · 上次任务未完成";
@@ -147,7 +152,7 @@ public final class Storage extends DriveUi {
         if(o==null)return;
         boolean found="found".equals(o.optString("State"));
         boolean unset="unset".equals(o.optString("State"));
-        boolean warn=!unset&&(!found||o.optBoolean("Blocked"));
+        boolean warn=!unset&&(!found||o.optBoolean("Blocked")||h!=null&&h.optBoolean("TargetRisk"));
         int color=warn?RED:unset?MUTED:INK;
         LinearLayout c=card(body);pad(c,17,16);
         LinearLayout head=row(c);
@@ -189,7 +194,7 @@ public final class Storage extends DriveUi {
             if(speed>0&&n<total&&!"readback".equals(phase)){
                 long secs=Math.max(1,(total-n+speed-1)/speed);
                 pair(c,"平均写入速度",size(speed)+"/s");
-                if(!t.optString("Kind").contains("风险"))pair(c,"预计写入剩余",secs<60?secs+" 秒":(secs+59)/60+" 分钟");
+                if(!t.optBoolean("ReadBackRequired")&&!t.optString("Kind").contains("风险"))pair(c,"预计写入剩余",secs<60?secs+" 秒":(secs+59)/60+" 分钟");
             }
         }
         if(!scan&&!breakdown(t).isEmpty()){gap(c,6);txt(c,breakdown(t),14,MUTED);}
@@ -270,6 +275,18 @@ public final class Storage extends DriveUi {
                 else chooseFrequency();
             }).setEnabled(!running());
             info(c,SYNC,"备份频率",frequency+" · 按 NAS 时间",running()?null:v->chooseFrequency());
+            if(current.has("IgnoreBackupRisk")){
+                line(c);
+                boolean ignore=current.optBoolean("IgnoreBackupRisk");
+                info(c,KEY,"忽略备份盘风险",ignore?"已开启 · 仍会回读校验":"已关闭 · 告警时暂停备份",running()||dst==null&&!ignore?null:v->{
+                    String disk=current.optString("Letter")+" 盘";
+                    String message=ignore?"恢复默认保护。如果备份盘仍有告警，新的备份将暂停。":
+                        "只对当前 "+disk+" 生效。已有到期计划可能立即执行。受损硬盘仍可能丢失数据，读写或校验失败会停止本次任务。请保留原件。";
+                    new AlertDialog.Builder(this).setTitle(ignore?"恢复备份盘保护？":"允许向风险盘备份？")
+                        .setMessage(message).setNegativeButton("取消",null)
+                        .setPositiveButton(ignore?"恢复保护":"允许备份",(d,i)->submit(ignore?"risk-off":"risk-on",current,null,null,0,"")).show();
+                });
+            }
             line(c);
             pair(c,"上次成功记录",time(log.optLong("Last")));
             long next=log.optLong("Next");
@@ -280,16 +297,16 @@ public final class Storage extends DriveUi {
             gap(body,11);
         }
         if(!running()){
-            boolean hold=(health!=null&&health.optBoolean("Hold"))||(o!=null&&o.optBoolean("Blocked"));
+            boolean hold=(health!=null&&health.optBoolean("Hold")&&!health.optBoolean("BackupException"))||(o!=null&&o.optBoolean("Blocked"));
             if(dst!=null&&hold){
                 LinearLayout paused=card(body);pad(paused,16,12);
                 bold(paused,"手机发起备份已暂停",16,RED);
                 gap(paused,5);
                 txt(paused,health!=null&&health.optBoolean("TargetRisk")&&!health.optBoolean("MainRisk")?
-                    "只可在 NAS 管理中心确认单次风险备份。请保留手机和主盘原件。":"请先检查磁盘状态，恢复后再点刷新。",14,MUTED);
+                    "请保留原件。可在 NAS 管理中心确认单次备份，或在上方调整风险设置。":"请先检查磁盘状态，恢复后再点刷新。",14,MUTED);
             }
             if(dst!=null&&!hold)button(body,"立即备份",v->new AlertDialog.Builder(this).setTitle("立即备份到 "+label(dst)+"？")
-                .setMessage("复制 NAS 归档和回收站中的新增内容，已有历史版本会保留。").setNegativeButton("取消",null)
+                .setMessage(health!=null&&health.optBoolean("BackupException")?"当前备份盘有风险，写入后会再次读回核对，请保留原件。":"复制 NAS 归档和回收站中的新增内容，已有历史版本会保留。").setNegativeButton("取消",null)
                 .setPositiveButton("开始备份",(d,w)->submit("backup",dst,null,null,0,"")).show());
             if(logs!=null&&logs.length()>0){
                 JSONObject e=logs.optJSONObject(0);boolean ok=e.optBoolean("OK");gap(body,11);
