@@ -3,7 +3,7 @@ $ErrorActionPreference="Stop"
 Push-Location $PSScriptRoot
 try {
     $output=Split-Path $PSScriptRoot -Parent
-    $version="0.9.12"
+    $version="0.9.13"
     $metadata=[xml](Get-Content -LiteralPath android\AndroidManifest.xml -Raw -Encoding UTF8)
     $code=[int]$metadata.manifest.GetAttribute("versionCode","http://schemas.android.com/apk/res/android")
     if($code -lt 1 -or $metadata.manifest.GetAttribute("versionName","http://schemas.android.com/apk/res/android") -ne $version){throw "Android version differs"}
@@ -15,6 +15,7 @@ try {
         "release\TaoClient.exe"="TaoClient.exe"
         "使用与交接.md"="使用与交接.md"
         "TSD.md"="TSD.md"
+        "界面设计.md"="界面设计.md"
     }
     foreach($src in $inputs.Keys) {
         Copy-Item -LiteralPath $src -Destination (Join-Path $output $inputs[$src]) -Force
@@ -27,7 +28,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zipPath="$output\TaoDrive-source-$version.zip"
     $sourceFiles=@(Get-ChildItem -LiteralPath "server","desktop","android","client","qa","signing" -File -Recurse | Where-Object { $_.FullName -notmatch '[\\/](build|\.gradle|\.git)[\\/]' -and $_.Extension -in '.go','.mod','.sum','.cs','.ico','.java','.jar','.xml','.ps1','.gradle','.py','.txt','.apk' })
-    $sourceFiles+=Get-Item -LiteralPath ($common+@("使用与交接.md","TSD.md","build.ps1","build-windows.ps1","build-server.ps1","build-apk.ps1","build-android-test.ps1","CheckQR.java","selftest.py","package.ps1"))
+    $sourceFiles+=Get-Item -LiteralPath ($common+@("使用与交接.md","TSD.md","界面设计.md","build.ps1","build-windows.ps1","build-server.ps1","build-apk.ps1","build-android-test.ps1","CheckQR.java","selftest.py","package.ps1"))
     $outStream=[IO.File]::Open($zipPath,[IO.FileMode]::Create,[IO.FileAccess]::Write)
     try {
         $zip=[IO.Compression.ZipArchive]::new($outStream,[IO.Compression.ZipArchiveMode]::Create,$true,[Text.Encoding]::UTF8)

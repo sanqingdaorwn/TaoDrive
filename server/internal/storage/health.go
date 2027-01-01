@@ -251,7 +251,7 @@ func (m *Manager) refreshHealth() {
 	if out.Risk {
 		out.Warning = "硬盘风险 · 暂停自动核验、修复和手机清理"
 		if out.TargetRisk {
-			out.Warning += "。已阻止向风险盘备份，请更换独立硬盘"
+			out.Warning += "。已暂停自动备份，请更换独立硬盘"
 		}
 	} else if !out.Allowed && c.Serial != "" && !out.Hold {
 		out.Warning = "健康信息不足，暂不自动修复或释放空间"

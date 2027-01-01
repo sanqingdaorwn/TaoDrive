@@ -52,7 +52,7 @@ namespace TaoClient {
         Entry[] rows=new Entry[0];
         int tab,sortColumn=3;
         bool descending=true,selecting;
-        const string Version="0.9.12";
+        const string Version="0.9.13";
         readonly System.Windows.Forms.Timer typing=new System.Windows.Forms.Timer{Interval=200};
         CancellationTokenSource work;
         public ClientWindow(){

@@ -23,18 +23,19 @@ public final class Storage extends DriveUi {
     final Runnable poll=()->request("",null,null);
     public void onCreate(Bundle saved){
         super.onCreate(saved);
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|
+        getWindow().getDecorView().setSystemUiVisibility(night?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|
             (Build.VERSION.SDK_INT>=27?View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0));
         getWindow().setStatusBarColor(PAPER);getWindow().setNavigationBarColor(PAPER);
         LinearLayout root=col(null);root.setBackgroundColor(PAPER);
         root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
         LinearLayout head=row(root);pad(head,12,7);
-        View back=glyph(head,BACK,GREEN,24);back.setContentDescription("返回");
+        View back=glyph(head,BACK,GREEN,48);pad(back,12,12);back.setContentDescription("返回");
+        back.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);back.setBackground(touch(0,24));asButton(back);
         back.setOnClickListener(v->finish());
-        TextView title=bold(head,"存储与备份",20,INK);weight(title);pad(title,9,10);title.setOnClickListener(v->finish());
+        TextView title=bold(head,"存储与备份",20,INK);weight(title);pad(title,4,10);titleRole(title);
         refresh=action(head,"刷新",v->request("?refresh=1",null,null));
         scroll=new ScrollView(this);scroll.setVerticalScrollBarEnabled(false);root.addView(scroll,params(MATCH,0));weight(scroll);
-        body=col(null);pad(body,16,5);scroll.addView(body);
+        body=col(null);pad(body,inset(),8);scroll.addView(body);
         setContentView(root);
         txt(body,"正在读取 NAS 硬盘信息…",14,MUTED);
         try{nas=new Link(this,null);}catch(Exception e){toast("请先配对 NAS");finish();}
@@ -69,7 +70,7 @@ public final class Storage extends DriveUi {
                     loading=false;refresh.setText("重试");state=null;body.removeAllViews();
                     boolean old=why.startsWith("NAS HTTP 400")||why.startsWith("NAS HTTP 404");
                     info(card(body),NAS,old?"NAS 服务端需要升级":"暂时无法读取 NAS",
-                        old?"请将原服务端换成 TaoDrive 0.6，保留整个 TaoVault。":why,null);
+                        old?"请升级 NAS 服务端，保留整个 TaoVault 目录。":why,null);
                     if(command!=null)txt(body,"未收到确认，请刷新查看结果，再决定是否重试。",14,RED);
                     if(active&&!old)ui.postDelayed(poll,30000);
                 });
@@ -94,15 +95,106 @@ public final class Storage extends DriveUi {
     static String label(JSONObject v){
         return v.optString("Letter")+":  "+v.optString("Label","").trim();
     }
+    static String headline(JSONObject o){
+        if(o==null)return "备份状态";
+        switch(o.optString("State")){
+            case "unset":return "尚未选择备份盘";
+            case "offline":return "备份目标不可用";
+            case "missing":return "原备份版本未找到";
+            case "empty":return "当前盘暂无备份";
+            case "incomplete":return "备份目录不完整";
+            case "changed":return "备份版本已变化";
+            case "found":return "已找到 "+count(o.optInt("Versions"))+" 个备份版本";
+            default:return "暂时无法确认备份";
+        }
+    }
     static String summary(JSONObject j){
-        JSONObject main=j.optJSONObject("Main"),bin=j.optJSONObject("Target"),task=j.optJSONObject("Task");
-        if(!j.optString("Warning").isEmpty())return j.optString("Warning");
-        if(task!=null&&task.optBoolean("Running"))return task.optString("Kind")+" · "+task.optString("Stage");
-        JSONObject log=j.optJSONObject("Log");
-        JSONArray a=log==null?null:log.optJSONArray("Records");
-        if(a!=null&&a.length()>0&&!a.optJSONObject(0).optBoolean("OK"))return "上次任务未完成 · 点击查看原因";
-        if(main==null)return "查看硬盘容量、备份和历史版本";
-        return "主盘可用 "+capacity(main.optLong("Free"))+"  ·  "+(bin==null?"选择备份盘":"备份盘可用 "+capacity(bin.optLong("Free")));
+        JSONObject main=j.optJSONObject("Main"),bin=j.optJSONObject("Target"),task=j.optJSONObject("Task"),
+            o=j.optJSONObject("Overview"),log=j.optJSONObject("Log");
+        String space=main==null?"":"主盘可用 "+capacity(main.optLong("Free"))+
+            (bin==null?"":"  ·  备份盘可用 "+capacity(bin.optLong("Free")));
+        String state;
+        if(task!=null&&task.optBoolean("Running")){
+            boolean scan="scan".equals(task.optString("Phase"));
+            int total=task.optInt(scan?"Count":"Pending");
+            state=task.optString("Stage")+(total>0?"  "+count(task.optInt(scan?"Scanned":"Done"))+" / "+count(total):"");
+        }else if(o!=null){
+            state=headline(o);
+            if("blocked".equals(o.optString("Plan")))state+=o.optBoolean("Due")?" · 计划已到期，保护暂停":" · 自动备份暂停";
+            else if(o.optBoolean("Blocked")&&!"unset".equals(o.optString("State")))state+=" · 保护暂停";
+            else if(o.optBoolean("Due"))state+=" · 等待执行";
+            else if(log!=null&&log.optJSONArray("Records")!=null&&log.optJSONArray("Records").optJSONObject(0)!=null&&
+                !log.optJSONArray("Records").optJSONObject(0).optBoolean("OK"))state+=" · 上次任务未完成";
+        }else if(!j.optString("Warning").isEmpty())state=j.optString("Warning");
+        else state=bin==null?"选择备份盘":"查看备份与历史版本";
+        return state+(space.isEmpty()?"":"\n"+space);
+    }
+    static String snapshotTime(String name){
+        if(!name.matches("[0-9]{8}-[0-9]{6}"))return "";
+        return name.substring(0,4)+"."+name.substring(4,6)+"."+name.substring(6,8)+"  "+name.substring(9,11)+":"+name.substring(11,13);
+    }
+    static String breakdown(JSONObject t){
+        if(t==null||t.optInt("Scanned")==0)return "";
+        return "在库 "+count(t.optInt("Archive"))+" 个  ·  回收站 "+count(t.optInt("Trash"))+
+            " 个\n复用 "+count(t.optInt("Reused"))+" 个  ·  新写入 "+count(t.optInt("Done"))+" 个"+
+            (t.optInt("ReadBack")>0?"  ·  已回读 "+count(t.optInt("ReadBack"))+" 个":"");
+    }
+    static String recordInfo(JSONObject e){
+        String hint=e.optString("Hint"),counts=breakdown(e.optJSONObject("Summary"));
+        return e.optString("Text")+(counts.isEmpty()?"":"\n"+counts)+(hint.isEmpty()?"":"\n"+hint);
+    }
+    void overview(JSONObject o,JSONObject h,JSONObject t){
+        if(o==null)return;
+        boolean found="found".equals(o.optString("State"));
+        boolean unset="unset".equals(o.optString("State"));
+        boolean warn=!unset&&(!found||o.optBoolean("Blocked"));
+        int color=warn?RED:unset?MUTED:INK;
+        LinearLayout c=card(body);pad(c,17,16);
+        LinearLayout head=row(c);
+        glyph(head,NAS,color,22);
+        TextView title=bold(head,running()?t.optString("Kind")+"进行中":headline(o),19,running()?INK:color);
+        titleRole(title);weight(title);margins(title,9,0,0,0);
+        gap(c,9);
+        if(running())txt(c,headline(o),14,color);
+        String latest=snapshotTime(o.optString("Latest"));
+        if(!latest.isEmpty())pair(c,"最新版本 · NAS 时间",latest);
+        if(!found)txt(c,o.optString("Hint"),14,MUTED);
+        else txt(c,"版本索引已找到。文件是否完整，需查看副本核验结果。",14,MUTED);
+        if(!"manual".equals(o.optString("Plan"))){
+            gap(c,11);line(c);gap(c,10);
+            bold(c,o.optString("PlanHint"),14,o.optBoolean("Blocked")?RED:GREEN);
+        }
+        if(h!=null&&(h.optBoolean("Hold")||!h.optString("Warning").isEmpty())){
+            gap(c,8);
+            String reason=h.optString("Warning");
+            if(reason.isEmpty())reason="磁盘状态待确认，请保留原件。";
+            TextView why=txt(c,reason,14,h.optBoolean("Hold")?RED:MUTED);
+            pad(why,12,10);why.setBackground(bg(h.optBoolean("Hold")?CAUTION:PALE,12));
+        }
+        gap(body,14);
+    }
+    void activeTask(JSONObject t){
+        LinearLayout c=card(body);pad(c,16,15);
+        String phase=t.optString("Phase");
+        boolean scan="scan".equals(phase);
+        long total=t.optLong("Total"),n=t.optLong("Bytes"),speed=t.optLong("Speed");
+        TextView title=bold(c,t.optString("Stage"),17,INK);titleRole(title);
+        if(scan&&t.optInt("Count")>0){
+            int scanned=t.optInt("Scanned"),all=t.optInt("Count");
+            gap(c,9);bar(c,scanned,all,GREEN);pair(c,"已盘点",count(scanned)+" / "+count(all)+" 个");
+        }else if(total>0){
+            gap(c,8);bar(c,n,total,GREEN);
+            pair(c,"已写入",size(n)+" / "+size(total));
+            pair(c,"已完成",count(t.optInt("Done"))+" / "+count(t.optInt("Pending"))+" 个");
+            if(speed>0&&n<total&&!"readback".equals(phase)){
+                long secs=Math.max(1,(total-n+speed-1)/speed);
+                pair(c,"平均写入速度",size(speed)+"/s");
+                if(!t.optString("Kind").contains("风险"))pair(c,"预计写入剩余",secs<60?secs+" 秒":(secs+59)/60+" 分钟");
+            }
+        }
+        if(!scan&&!breakdown(t).isEmpty()){gap(c,6);txt(c,breakdown(t),14,MUTED);}
+        gap(c,8);txt(c,"任务在 NAS 上运行，离开此页不会中断。",13,MUTED);
+        gap(body,14);
     }
     void bar(LinearLayout p,long used,long total,int color){
         ProgressBar b=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
@@ -110,12 +202,15 @@ public final class Storage extends DriveUi {
         b.setMax(1000);b.setProgress(total>0?(int)Math.min(1000,1000d*used/total):0);
         p.addView(b,params(MATCH,14));
     }
-    void diskCard(String name,JSONObject v,boolean target){
-        LinearLayout c=card(body);pad(c,16,13);
+    void diskCard(LinearLayout parent,String name,JSONObject v,boolean target){
+        LinearLayout c=card(parent);pad(c,16,14);
+        if(parent.getOrientation()==LinearLayout.HORIZONTAL){
+            weight(c);margins(c,target?6:0,0,target?0:6,0);
+        }
         LinearLayout row=row(c);weight(bold(row,name,16,INK));
         if(v!=null){
             long total=v.optLong("Size"),free=v.optLong("Free"),used=Math.max(0,total-free);
-            int color=total>0&&free<total*0.05?RED:target?0xff427696:GREEN;
+            int color=total>0&&free<total*0.05?RED:target?BLUE:GREEN;
             bold(row,total>0?Math.round(100d*used/total)+"% 已用":"容量未知",12,color);
             gap(c,6);txt(c,label(v)+(v.optInt("Disk")<0?"":"  ·  磁盘 "+v.optInt("Disk"))+"  ·  "+v.optString("Format"),13,MUTED);
             gap(c,8);bold(c,capacity(free)+" 可用",20,color);gap(c,2);bar(c,used,total,color);
@@ -124,28 +219,42 @@ public final class Storage extends DriveUi {
         }else{
             gap(c,8);txt(c,target?(state.optString("Letter").isEmpty()?"请选择另一块本地硬盘":state.optString("Letter")+":  离线或身份不匹配"):"暂时无法读取主盘",14,MUTED);
         }
+        JSONObject h=state.optJSONObject("DiskHealth");
+        if(h!=null){
+            String text=h.optString(target?"Target":"Main");
+            if(!text.isEmpty()){
+                gap(c,5);
+                txt(c,text,13,h.optBoolean(target?"TargetRisk":"MainRisk")?RED:MUTED);
+            }
+        }
         if(target&&!running()){
-            gap(c,6);line(c);
+            gap(c,8);line(c);
             action(c,v==null?"选择备份硬盘":"更换备份硬盘",x->chooseDisk());
         }
-        gap(body,11);
+        if(parent.getOrientation()==LinearLayout.VERTICAL)gap(parent,12);
     }
     void pair(LinearLayout c,String key,String value){
-        LinearLayout r=row(c);pad(r,0,6);weight(txt(r,key,13,MUTED));txt(r,value,13,INK);
+        boolean vertical=stacked()||value.length()>23;
+        LinearLayout r=vertical?col(c):row(c);pad(r,0,6);
+        TextView label=txt(r,key,14,MUTED);if(!vertical)weight(label);
+        TextView metric=txt(r,value,14,INK);metric.setFontFeatureSettings("tnum");
+        if(vertical)margins(metric,0,4,0,0);
     }
     static String time(long t){return t>0?date(t):"暂无";}
     void draw(){
         int y=scroll.getScrollY();body.removeAllViews();
         JSONObject main=state.optJSONObject("Main"),dst=state.optJSONObject("Target");
         JSONObject log=state.optJSONObject("Log"),t=state.optJSONObject("Task");
-        String warning=state.optString("Warning");
+        String warning=state.optString("Warning").trim();
+        JSONObject health=state.optJSONObject("DiskHealth"),o=state.optJSONObject("Overview");
+        overview(o,health,t);
+        if(o!=null&&health!=null&&!health.optString("Warning").isEmpty())
+            warning=warning.replace(health.optString("Warning"),"").trim();
         if(!warning.isEmpty()){TextView error=txt(body,warning,14,RED);pad(error,4,9);}
-        JSONObject health=state.optJSONObject("DiskHealth");
-        if(health!=null){
-            TextView label=bold(body,health.optString("Main")+"\n"+health.optString("Target"),13,health.optBoolean("Risk")?RED:MUTED);
-            pad(label,4,8);
-        }
-        diskCard("主存储硬盘",main,false);diskCard("备份硬盘",dst,true);
+        if(running())activeTask(t);
+        LinearLayout disks=wide()?row(body):col(body);
+        diskCard(disks,"主存储硬盘",main,false);diskCard(disks,"备份硬盘",dst,true);
+        if(wide())gap(body,12);
         if(log==null||t==null)return;
         JSONArray logs=log.optJSONArray("Records");
         final JSONObject current=state;
@@ -162,35 +271,31 @@ public final class Storage extends DriveUi {
             }).setEnabled(!running());
             info(c,SYNC,"备份频率",frequency+" · 按 NAS 时间",running()?null:v->chooseFrequency());
             line(c);
-            pair(c,"上次成功",time(log.optLong("Last")));
-            pair(c,"下次计划",hours==0?"已关闭":time(log.optLong("Next")));
+            pair(c,"上次成功记录",time(log.optLong("Last")));
+            long next=log.optLong("Next");
+            boolean due=o==null?next>0&&next<=System.currentTimeMillis():o.optBoolean("Due");
+            pair(c,hours==0?"下次计划":due?"已到期计划":"下次计划",hours==0?"已关闭":time(next));
+            if(o!=null&&o.optBoolean("Blocked")&&hours>0)txt(c,"时间设置已保存，保护期间不会自动写入。",13,MUTED);
             if(log.optLong("Last")>0)pair(c,"上次备份文件",count(log.optInt("LastCount"))+" 个");
             gap(body,11);
         }
-        if(running()){
-            LinearLayout c=card(body);pad(c,16,14);
-            bold(c,t.optString("Kind")+"  ·  "+t.optString("Stage"),15,GREEN);
-            long total=t.optLong("Total"),n=t.optLong("Bytes"),speed=t.optLong("Speed");
-            if(total>0){
-                gap(c,9);bar(c,n,total,GREEN);
-                pair(c,"进度",size(n)+" / "+size(total));
-                pair(c,"文件","已完成 "+count(t.optInt("Done"))+" 个 · 剩余 "+count(Math.max(0,t.optInt("Pending")-t.optInt("Done")))+" 个");
-                if(speed>0){
-                    long secs=Math.max(0,(total-n)/speed);
-                    pair(c,"平均速度",size(speed)+"/s");
-                    pair(c,"预计剩余",secs<60?secs+" 秒":(secs+59)/60+" 分钟");
-                }
+        if(!running()){
+            boolean hold=(health!=null&&health.optBoolean("Hold"))||(o!=null&&o.optBoolean("Blocked"));
+            if(dst!=null&&hold){
+                LinearLayout paused=card(body);pad(paused,16,12);
+                bold(paused,"手机发起备份已暂停",16,RED);
+                gap(paused,5);
+                txt(paused,health!=null&&health.optBoolean("TargetRisk")&&!health.optBoolean("MainRisk")?
+                    "只可在 NAS 管理中心确认单次风险备份。请保留手机和主盘原件。":"请先检查磁盘状态，恢复后再点刷新。",14,MUTED);
             }
-            gap(c,6);txt(c,"任务在 NAS 上运行，可以离开此页面。",12,MUTED);
-        }else{
-            if(dst!=null)button(body,"立即备份",v->new AlertDialog.Builder(this).setTitle("立即备份到 "+label(dst)+"？")
+            if(dst!=null&&!hold)button(body,"立即备份",v->new AlertDialog.Builder(this).setTitle("立即备份到 "+label(dst)+"？")
                 .setMessage("复制 NAS 归档和回收站中的新增内容，已有历史版本会保留。").setNegativeButton("取消",null)
                 .setPositiveButton("开始备份",(d,w)->submit("backup",dst,null,null,0,"")).show());
             if(logs!=null&&logs.length()>0){
                 JSONObject e=logs.optJSONObject(0);boolean ok=e.optBoolean("OK");gap(body,11);
                 LinearLayout result=card(body);pad(result,14,12);
                 bold(result,e.optString("Kind")+(ok?"已完成":"未完成")+"  ·  "+time(e.optLong("At")),14,ok?GREEN:RED);
-                gap(result,6);txt(result,e.optString("Text"),13,ok?MUTED:RED);
+                gap(result,6);txt(result,recordInfo(e),14,ok?MUTED:RED);
             }
         }
         gap(body,11);LinearLayout more=card(body);
@@ -236,7 +341,7 @@ public final class Storage extends DriveUi {
         String[] list=new String[a.length()];
         for(int i=0;i<a.length();i++){
             JSONObject e=a.optJSONObject(i);
-            list[i]=time(e.optLong("At"))+" · "+e.optString("Kind")+(e.optBoolean("OK")?"成功":"未完成")+"\n"+e.optString("Text");
+            list[i]=time(e.optLong("At"))+" · "+e.optString("Kind")+(e.optBoolean("OK")?"成功":"未完成")+"\n"+recordInfo(e);
         }
         new AlertDialog.Builder(this).setTitle("任务记录").setItems(list,(d,i)->alert("任务详情",list[i])).setNegativeButton("返回",null).show();
     }

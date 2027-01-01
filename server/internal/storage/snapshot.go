@@ -207,7 +207,8 @@ func (m *Manager) saveSnapshot(s snapshot, v volume, objects, versions, baseDir 
 	}
 	var todo []string
 	var total, need int64
-	for id, m := range s.items {
+	m.beginScan(len(s.items))
+	for id, item := range s.items {
 		if err := guard.backupPermit(); err != nil {
 			return err
 		}
@@ -215,23 +216,25 @@ func (m *Manager) saveSnapshot(s snapshot, v volume, objects, versions, baseDir 
 		if err != nil {
 			return err
 		}
-		if st.Size() != m.Size {
-			return fmt.Errorf("原件长度异常 %s", m.Name)
+		if st.Size() != item.Size {
+			return fmt.Errorf("原件长度异常 %s", item.Name)
 		}
-		total += m.Size
+		total += item.Size
 		f, err := regular(join(objects, id+".data"))
 		if os.IsNotExist(err) {
-			need += m.Size
+			need += item.Size
 			todo = append(todo, id)
+			m.scannedItem(s.base(id) == "Trash/"+id, false)
 			continue
 		}
 		if err != nil {
 			return err
 		}
 		_, risk := guard.(riskRun)
-		if f.Size() != m.Size || ((baseDir != vault || risk) && !matches(join(objects, id+".data"), id)) {
+		if f.Size() != item.Size || ((baseDir != vault || risk) && !matches(join(objects, id+".data"), id)) {
 			return fmt.Errorf("备份文件校验异常，已停止以保护旧副本 %s", id)
 		}
+		m.scannedItem(s.base(id) == "Trash/"+id, true)
 	}
 	fmt.Printf("共 %d 个原件（%.2f GiB），本次新增 %d 个（%.2f GiB），可用 %.2f GiB\n", len(s.items), gi(total), len(todo), gi(need), gi(v.Free))
 	if v.Free < need+int64(len(b))+(64<<20) {
@@ -244,6 +247,7 @@ func (m *Manager) saveSnapshot(s snapshot, v volume, objects, versions, baseDir 
 			return e
 		}
 		if _, risk := guard.(riskRun); risk {
+			m.phase("readback", "正在读回新副本")
 			path := join(objects, id+".data")
 			if !matches(path, id) {
 				return fmt.Errorf("备份盘写后重读不符，未生成新版本，原件保留")
@@ -272,7 +276,7 @@ func (m *Manager) saveSnapshot(s snapshot, v volume, objects, versions, baseDir 
 			return err
 		}
 		if bytes.Equal(b, old) {
-			m.note("版本 " + files[0][:15])
+			m.committed(files[0])
 			return nil
 		}
 	}
@@ -283,6 +287,6 @@ func (m *Manager) saveSnapshot(s snapshot, v volume, objects, versions, baseDir 
 	if e = atomic(join(versions, name), bytes.NewReader(b), "", false); e != nil {
 		return e
 	}
-	m.note("版本 " + name[:15])
+	m.committed(name)
 	return nil
 }

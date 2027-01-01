@@ -14,23 +14,29 @@ import (
 )
 
 type task struct {
-	Running                      bool
-	Kind, Stage, Note            string
-	Started, Bytes, Total, Speed int64
-	Count, Pending, Done         int
+	Running                                   bool
+	Kind, Stage, Note                         string
+	Started, Bytes, Total, Speed              int64
+	Count, Pending, Done                      int
+	Phase, Version, Hint                      string
+	Scanned, Reused, Archive, Trash, ReadBack int
 }
 type entry struct {
 	At         int64
 	Kind, Text string
 	OK         bool
+	Hint       string `json:",omitempty"`
+	Summary    *task  `json:",omitempty"`
 }
 type history struct {
 	Serial, Vault string
 	Last, Next    int64
 	Records       []entry
 	LastCount     int
+	LastVersion   string `json:",omitempty"`
 }
 type Manager struct {
+	inventory  indexCache
 	health     monitorState
 	wakeHealth chan struct{}
 	sync.Mutex
@@ -147,8 +153,10 @@ func (m *Manager) plan(total, pending int, size int64) {
 	m.stats.Total = size
 	m.copyStart = time.Now()
 	m.stats.Stage = "正在复制"
+	m.stats.Phase = "copy"
 	if pending == 0 {
 		m.stats.Stage = "正在保存版本"
+		m.stats.Phase = "commit"
 	}
 }
 func (m *Manager) Write(b []byte) (int, error) {
@@ -164,8 +172,14 @@ func (m *Manager) finishedFile() {
 	m.Lock()
 	defer m.Unlock()
 	m.stats.Done++
+	if m.stats.Kind == "风险盘单次备份" {
+		m.stats.ReadBack++
+	}
+	m.stats.Phase = "copy"
+	m.stats.Stage = "正在复制"
 	if m.stats.Done == m.stats.Pending {
 		m.stats.Stage = "正在保存索引"
+		m.stats.Phase = "commit"
 	}
 }
 func (m *Manager) note(s string) { m.Lock(); m.stats.Note = s; m.Unlock() }
@@ -185,6 +199,7 @@ func (m *Manager) launch(q command) {
 	go func() {
 		err := m.run(c, q)
 		if err == nil && q.Action != "restore" && q.Action != "manual-risk" {
+			m.phase("protect", "正在设置只读保护")
 			if e := m.Protect(); e != nil {
 				m.note("备份已写入，但只读保护设置失败")
 			}
@@ -201,6 +216,7 @@ func (m *Manager) launch(q command) {
 			s.Note = err.Error()
 		} else if q.Action != "restore" {
 			m.log.Last = now
+			m.log.LastVersion = s.Version
 			m.log.LastCount = s.Count
 			s.Note = fmt.Sprintf("共 %d 个，新增 %d 个 · %s", s.Count, s.Done, s.Note)
 			if q.Action == "manual-risk" {
@@ -210,7 +226,11 @@ func (m *Manager) launch(q command) {
 		if q.Action != "restore" && (q.Action == "auto" || m.settings.Hours != 24) {
 			m.reschedule()
 		}
-		m.log.Records = append([]entry{{now, s.Kind, s.Note, err == nil}}, m.log.Records...)
+		s.Hint = failureHint(err, s.Phase)
+		report := *s
+		report.Note = ""
+		report.Hint = ""
+		m.log.Records = append([]entry{{At: now, Kind: s.Kind, Text: s.Note, OK: err == nil, Hint: s.Hint, Summary: &report}}, m.log.Records...)
 		if len(m.log.Records) > 50 {
 			m.log.Records = m.log.Records[:50]
 		}
@@ -283,12 +303,14 @@ func (m *Manager) volumes(force bool) ([]volume, error) {
 	return all, e
 }
 func (m *Manager) status(force bool) map[string]any {
-	health := m.Health()
 	all, e := m.volumes(force)
+	health := m.Health()
 	m.Lock()
-	defer m.Unlock()
-	c := m.settings
-	out := map[string]any{"DiskHealth": health, "Letter": c.Letter, "Serial": c.Serial, "Hours": c.Hours, "Clock": c.Clock, "Task": m.stats, "Log": m.log, "Warning": m.warning}
+	c, h, t, warn := m.settings, m.log, m.stats, m.warning
+	m.Unlock()
+	root := ""
+	out := map[string]any{"DiskHealth": health, "Letter": c.Letter, "Serial": c.Serial, "Hours": c.Hours, "Clock": c.Clock, "Task": t, "Log": h, "Warning": warn}
+	defer func() { out["Overview"] = m.view(c, h, t, health, root, force) }()
 	if e != nil {
 		out["Warning"] = e.Error()
 		return out
@@ -314,7 +336,8 @@ func (m *Manager) status(force bool) map[string]any {
 		out["Warning"] = "Windows 报告主盘健康状态异常，请及时备份"
 	}
 	if c.Letter != "" {
-		if v, _, e := dest(c, all); e == nil && c.Vault == id {
+		if v, path, e := dest(c, all); e == nil && c.Vault == id {
+			root = path
 			out["Target"] = v
 			if v.Health == "Warning" || v.Health == "Unhealthy" {
 				out["Warning"] = "Windows 报告备份盘健康状态异常，请检查硬盘"
@@ -324,7 +347,7 @@ func (m *Manager) status(force bool) map[string]any {
 		}
 	}
 	if health.Warning != "" {
-		out["Warning"] = health.Warning + " " + m.warning
+		out["Warning"] = health.Warning + " " + warn
 	}
 	return out
 }

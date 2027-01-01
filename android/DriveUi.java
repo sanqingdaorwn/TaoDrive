@@ -13,9 +13,31 @@ import java.util.Locale;
 
 /** Shared native Android views. All dimensions below are in dp. */
 abstract class DriveUi extends Activity {
-    static int INK=0xff143936, GREEN=0xff087761, MUTED=0xff5b726e,
-            PAPER=0xfff3f7f5, LINE=0xffe7eeeb, MINT=0xffdef4e9, WHITE=Color.WHITE,
-            RED=0xffa04a36, PALE=0xffecf2ef;
+    static int INK=0xff142f2c, GREEN=0xff006c56, MUTED=0xff536662,
+            PAPER=0xfff3f5f6, LINE=0xffdce3e1, MINT=0xffe0f3eb, WHITE=Color.WHITE,
+            RED=0xffb32e25, PALE=0xffe7eceb, CAUTION=0xfffff0ed, BLUE=0xff275c99;
+    static final int FILL=0xff00745c;
+    boolean night;
+    boolean stacked(){return getResources().getConfiguration().fontScale>=1.28f||getResources().getConfiguration().screenWidthDp<350;}
+    boolean wide(){return getResources().getConfiguration().screenWidthDp>=640&&!stacked();}
+    int inset(){return Math.max(16,(getResources().getConfiguration().screenWidthDp-720)/2);}
+    void titleRole(TextView t){
+        if(Build.VERSION.SDK_INT>=28)t.setAccessibilityHeading(true);
+    }
+    void asButton(View t){
+        t.setFocusable(true);
+        t.setAccessibilityDelegate(new View.AccessibilityDelegate(){
+            @Override public void onInitializeAccessibilityNodeInfo(View v,android.view.accessibility.AccessibilityNodeInfo info){
+                super.onInitializeAccessibilityNodeInfo(v,info);info.setClassName(Button.class.getName());
+            }
+        });
+    }
+    LinearLayout strip(LinearLayout p){
+        HorizontalScrollView h=new HorizontalScrollView(this);
+        h.setFillViewport(true);h.setHorizontalScrollBarEnabled(false);
+        p.addView(h,params(MATCH,WRAP));
+        LinearLayout l=row(null);h.addView(l,new FrameLayout.LayoutParams(WRAP,WRAP));return l;
+    }
     static final int HOME=4, LIB=5, SYNC=6, ME=7, ARROW=8, NAS=9, LEAF=10,
             REFRESH=11, KEY=12, CHECK=13, QR=14, BACK=15;
     static final int MATCH=-1, WRAP=-2;
@@ -24,10 +46,13 @@ abstract class DriveUi extends Activity {
         boolean dark=theme==2||theme==0&&(getResources().getConfiguration().uiMode&48)==32;
         setTheme(dark?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(state);
-        INK=dark?0xffe3f3ed:0xff143936;GREEN=dark?0xff2b9b81:0xff087761;
-        MUTED=dark?0xffa6c3bb:0xff5b726e;PAPER=dark?0xff0d1919:0xfff3f7f5;
-        LINE=dark?0xff2b4140:0xffe7eeeb;MINT=dark?0xff193b34:0xffdef4e9;
-        WHITE=dark?0xff192928:Color.WHITE;RED=dark?0xffffaa94:0xffa04a36;PALE=dark?0xff2b4140:0xffecf2ef;
+        night=dark;
+        INK=dark?0xffeaf4f1:0xff142f2c;GREEN=dark?0xff65ddc0:0xff006c56;
+        MUTED=dark?0xffb2c5c0:0xff536662;PAPER=dark?0xff101617:0xfff3f5f6;
+        LINE=dark?0xff384846:0xffdce3e1;MINT=dark?0xff193d34:0xffe0f3eb;
+        WHITE=dark?0xff1c2425:Color.WHITE;RED=dark?0xffffa99f:0xffb32e25;
+        PALE=dark?0xff2b3b3c:0xffe7eceb;CAUTION=dark?0xff472625:0xfffff0ed;
+        BLUE=dark?0xff99caff:0xff275c99;
         if(dark)getWindow().getDecorView().post(()->getWindow().getDecorView().setSystemUiVisibility(0));
     }
     int dp(float value){return Math.round(value*getResources().getDisplayMetrics().density);}
@@ -48,7 +73,7 @@ abstract class DriveUi extends Activity {
         GradientDrawable g=new GradientDrawable();g.setColor(color);g.setCornerRadius(dp(radius));return g;
     }
     Drawable touch(int color,int r){
-        return new RippleDrawable(ColorStateList.valueOf(0x241b735c),bg(color,r),bg(WHITE,r));
+        return new RippleDrawable(ColorStateList.valueOf(night?0x407ee5cc:0x26006753),bg(color,r),bg(WHITE,r));
     }
     LinearLayout layout(LinearLayout parent,boolean horizontal){
         LinearLayout l=new LinearLayout(this);
@@ -59,13 +84,16 @@ abstract class DriveUi extends Activity {
     LinearLayout row(LinearLayout p){return layout(p,true);}
     LinearLayout col(LinearLayout p){return layout(p,false);}
     LinearLayout card(LinearLayout p){
-        LinearLayout l=col(p);l.setBackground(bg(WHITE,19));pad(l,15,4);return l;
+        LinearLayout l=col(p);l.setBackground(bg(WHITE,17));pad(l,16,4);return l;
     }
     void gap(LinearLayout p,int height){p.addView(new Space(this),params(1,height));}
     void line(LinearLayout p){View v=new View(this);v.setBackgroundColor(LINE);p.addView(v,new LinearLayout.LayoutParams(MATCH,Math.max(1,dp(.6f))));}
     TextView txt(LinearLayout p,String s,float size,int color){
         TextView v=new TextView(this);v.setTextColor(color);v.setTextSize(size);
         v.setIncludeFontPadding(false);v.setText(s);
+        v.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+        v.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
+        if(size>=13)v.setLineSpacing(dp(2),1);
         if(p!=null)p.addView(v,params(p.getOrientation()==0?WRAP:MATCH,WRAP));
         return v;
     }
@@ -74,30 +102,30 @@ abstract class DriveUi extends Activity {
     }
     TextView shortText(TextView t){t.setSingleLine();t.setEllipsize(TextUtils.TruncateAt.END);return t;}
     TextView action(LinearLayout p,String s,View.OnClickListener f){
-        TextView t=bold(p,s,14,GREEN);t.setGravity(Gravity.CENTER);t.setMinHeight(dp(44));
+        TextView t=bold(p,s,14,GREEN);t.setGravity(Gravity.CENTER);t.setMinHeight(dp(48));t.setMinWidth(dp(48));asButton(t);
         t.setBackground(touch(0,12));pad(t,5,4);t.setOnClickListener(f);return t;
     }
     TextView button(LinearLayout p,String s,View.OnClickListener f){
-        TextView t=bold(p,s,16,Color.WHITE);t.setBackground(touch(GREEN,16));t.setMinHeight(dp(50));
+        TextView t=bold(p,s,16,Color.WHITE);t.setBackground(touch(FILL,15));t.setMinHeight(dp(50));asButton(t);
         t.setGravity(Gravity.CENTER);pad(t,10,9);t.setOnClickListener(f);return t;
     }
     LinearLayout heading(LinearLayout p,String title){
-        LinearLayout h=row(p);h.setMinimumHeight(dp(48));weight(bold(h,title,17,INK));return h;
+        LinearLayout h=row(p);h.setMinimumHeight(dp(52));TextView t=bold(h,title,18,INK);titleRole(t);weight(t);return h;
     }
     Switch toggle(LinearLayout p,boolean on,String label,CompoundButton.OnCheckedChangeListener f){
         Switch sw=new Switch(this);sw.setChecked(on);sw.setShowText(false);sw.setContentDescription(label);
         int[][] states={{android.R.attr.state_checked},{}};
-        sw.setThumbTintList(new ColorStateList(states,new int[]{GREEN,0xfff5f7f6}));
-        sw.setTrackTintList(new ColorStateList(states,new int[]{0xff8cd6bb,0xffbfcbc6}));
-        sw.setSwitchMinWidth(dp(42));sw.setMinHeight(dp(48));sw.setMinWidth(dp(48));sw.setGravity(Gravity.CENTER);
+        sw.setThumbTintList(new ColorStateList(states,new int[]{Color.WHITE,0xfff5f7f6}));
+        sw.setTrackTintList(new ColorStateList(states,new int[]{FILL,night?0xff556663:0xff8b9b97}));
+        sw.setSwitchMinWidth(dp(50));sw.setMinHeight(dp(48));sw.setMinWidth(dp(48));sw.setGravity(Gravity.CENTER);
         p.addView(sw,params(WRAP,WRAP));sw.setOnCheckedChangeListener(f);return sw;
     }
     LinearLayout info(LinearLayout parent,int icon,String title,String detail,View.OnClickListener click){
         LinearLayout r=row(parent);r.setMinimumHeight(dp(60));pad(r,0,9);
         if(icon>=0){glyph(r,icon,GREEN,21);margins(r.getChildAt(0),0,0,12,0);}
-        LinearLayout words=col(r);weight(words);txt(words,title,15,INK);
-        if(!detail.isEmpty()){gap(words,3);txt(words,detail,12.5f,MUTED);}
-        if(click!=null){glyph(r,ARROW,MUTED,17);r.setBackground(touch(0,12));r.setOnClickListener(click);}
+        LinearLayout words=col(r);weight(words);txt(words,title,16,INK);
+        if(!detail.isEmpty()){gap(words,3);txt(words,detail,14,MUTED);}
+        if(click!=null){glyph(r,ARROW,MUTED,17);r.setBackground(touch(0,12));r.setOnClickListener(click);asButton(r);}
         return r;
     }
     static String size(long n){
@@ -149,25 +177,25 @@ abstract class DriveUi extends Activity {
             }
         }
     }
-    void storage(LinearLayout p){
+    // Local phone and remote disk free space must never share a denominator.
+    LinearLayout storage(LinearLayout p){
         StatFs stat=new StatFs(Environment.getDataDirectory().getPath());
-        long total=stat.getTotalBytes(),used=total-stat.getAvailableBytes();
-        LinearLayout panel=col(p);pad(panel,18,16);
-        GradientDrawable b=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff113f3b,0xff116853});
-        b.setCornerRadius(dp(21));panel.setBackground(b);
-        LinearLayout head=row(panel);weight(txt(head,"手机存储",14,0xffdcf6e9));
-        txt(head,"可用 "+size(total-used),12,0xffdcf6e9);gap(panel,7);
-        LinearLayout amount=row(panel);bold(amount,size(used),24,WHITE);
-        txt(amount,"   /   "+size(total),14,0xffb9dcd0);gap(panel,13);
-        View gauge=new View(this){
-            final Paint a=new Paint(Paint.ANTI_ALIAS_FLAG);
-            protected void onDraw(Canvas c){
-                int w=getWidth(),h=getHeight();a.setColor(0x35ffffff);c.drawRoundRect(0,0,w,h,h/2f,h/2f,a);
-                a.setColor(0xfffcb393);float x=w*(used/(float)Math.max(1,total));
-                c.drawRoundRect(0,0,x,h,h/2f,h/2f,a);
-            }
-        };
-        panel.addView(gauge,params(MATCH,7));gauge.setContentDescription("已用 "+size(used)+"，总容量 "+size(total));
+        long total=stat.getTotalBytes(),free=stat.getAvailableBytes(),used=Math.max(0,total-free);
+        int percent=(int)Math.min(100,Math.round(used*100d/Math.max(1,total)));
+        LinearLayout panel=card(p);pad(panel,18,15);
+        LinearLayout head=row(panel);
+        TextView label=bold(head,"手机可用空间",15,INK);titleRole(label);weight(label);
+        txt(head,"已用 "+percent+"%",13,percent>=95?RED:MUTED);
+        gap(panel,5);
+        TextView amount=bold(panel,size(free),30,INK);amount.setFontFeatureSettings("tnum");
+        gap(panel,10);
+        ProgressBar gauge=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        gauge.setProgressBackgroundTintList(ColorStateList.valueOf(PALE));
+        gauge.setProgressTintList(ColorStateList.valueOf(percent>=95?RED:GREEN));
+        gauge.setProgress(percent);gauge.setContentDescription("手机已用 "+percent+"%");
+        panel.addView(gauge,params(MATCH,12));
+        gap(panel,5);
+        txt(panel,"已用 "+size(used)+"  /  共 "+size(total),13,MUTED);
+        return panel;
     }
 }
-

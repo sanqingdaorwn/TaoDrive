@@ -530,6 +530,11 @@ func (j *replicaJob) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	health := j.owner.Health()
 	changed := !j.originalOnly && s.Done > 0 && (s.Scope == "" || s.Scope != j.owner.ReviewScope(j.member))
+	if !j.originalOnly && j.member == "" && s.Safe > 0 && j.owner != nil {
+		available, mismatch := j.owner.IndexStatus()
+		health.Allowed = health.Allowed && available
+		changed = changed || mismatch
+	}
 	if changed {
 		health.Allowed = false
 	}

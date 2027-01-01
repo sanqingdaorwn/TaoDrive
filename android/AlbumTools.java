@@ -40,13 +40,50 @@ final class AlbumTools {
             .setNeutralButton("清空",(d,i)->{query="";a.endPicking();a.render(false);})
             .setPositiveButton("搜索",(d,i)->{query=field.getText().toString().trim().toLowerCase(Locale.ROOT);a.endPicking();a.render(false);}).show();
     }
-    void toolbar(LinearLayout head){
+    void clear(){
+        query="";stars=false;a.album=a.geoFilter="";a.extras.filter=0;a.filter=-1;
+        a.endPicking();a.render(false);
+    }
+    void toolbar(LinearLayout head,Map<String,Integer> dirs,Map<String,Integer> places,int order){
         LinearLayout r=a.row(head);
-        TextView text=a.shortText(a.action(r,query.isEmpty()?"搜索文件或目录":query,v->search()));
-        text.setGravity(Gravity.CENTER_VERTICAL);a.weight(text);text.setBackground(a.touch(DriveUi.WHITE,12));a.pad(text,10,4);
-        a.action(r,stars?"★ 已收藏":"☆ 收藏",v->{stars=!stars;a.endPicking();a.render(false);});
-        a.action(r,"智能",v->a.extras.smart());
-        a.action(r,"时间轴",v->{
+        TextView search=a.shortText(a.action(r,query.isEmpty()?"搜索名称或目录":query,v->search()));
+        search.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);a.weight(search);a.pad(search,12,6);
+        search.setBackground(a.touch(DriveUi.WHITE,14));search.setTextColor(query.isEmpty()?DriveUi.MUTED:DriveUi.INK);
+        search.setContentDescription(query.isEmpty()?"搜索名称或目录":"当前搜索 "+query+"，点按修改");
+        TextView sort=a.action(r,a.stacked()?"排序":Main.ORDER[order]+" ▾",v->sort(order));
+        sort.setContentDescription("排序，当前"+Main.ORDER[order]);
+        a.margins(sort,6,0,0,0);
+        a.action(r,"筛选",v->{
+            ArrayList<String> entries=new ArrayList<>();
+            entries.add("来源目录 · "+(a.album.isEmpty()?"全部":a.album));
+            entries.add(stars?"取消仅看收藏":"只看收藏");
+            entries.add("智能相册");
+            entries.add("按日期跳转");
+            entries.add("按地点查看");
+            entries.add("清除所有筛选");
+            new AlertDialog.Builder(a).setTitle("浏览归档").setItems(entries.toArray(new String[0]),(d,i)->{
+                switch(i){
+                    case 0:a.pickGroup(dirs,false);break;
+                    case 1:stars=!stars;a.endPicking();a.render(false);break;
+                    case 2:a.extras.smart();break;
+                    case 3:timeline();break;
+                    case 4:
+                        if(order!=2){
+                            a.prefs.edit().putInt("cloudOrder",2).apply();a.geoFilter="";a.render(false);
+                        }
+                        a.pickGroup(places,true);break;
+                    default:clear();
+                }
+            }).setNegativeButton("取消",null).show();
+        });
+    }
+    void sort(int order){
+        new AlertDialog.Builder(a).setTitle("归档排序").setSingleChoiceItems(new String[]{
+            "拍摄时间 · 最新在前","拍摄时间 · 最早在前","按地点分组，组内最新在前","上传时间 · 最新在前","文件名 · A 到 Z","大小 · 从大到小","大小 · 从小到大"},order,(dlg,i)->{
+            dlg.dismiss();a.endPicking();a.prefs.edit().putInt("cloudOrder",i).apply();a.geoFilter="";a.render(false);
+        }).show();
+    }
+    void timeline(){
             String[] labels={"按年","按月","按日"};
             new AlertDialog.Builder(a).setTitle("时间轴 · 最新在前").setSingleChoiceItems(labels,period,(d,i)->{
                 d.dismiss();period=i;a.prefs.edit().putInt("cloudOrder",0).putInt("period",i).apply();
@@ -59,7 +96,6 @@ final class AlbumTools {
                     }).show();
                 }
             }).show();
-        });
     }
     static final class Dates {
         String[] labels=new String[0];int[] starts=new int[0];int[] groups=new int[0];

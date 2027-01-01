@@ -87,11 +87,43 @@ func (d *Drive) begin(server *http.Server) {
 	}
 	go func() {
 		enc := json.NewEncoder(os.Stdout)
-		var disks map[string]any
-		for i := 0; ; i++ {
-			if i%12 == 0 {
-				disks = d.storage.Dashboard()
+		// A separate worker owns disk enumeration. Keep reporting transfer
+		// speed and live progress even if a backup volume is slow to respond.
+		request := make(chan struct{}, 1)
+		updates := make(chan map[string]any, 1)
+		stop := make(chan struct{})
+		defer close(stop)
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				case <-request:
+					view := d.storage.Dashboard()
+					select {
+					case updates <- view:
+					case <-stop:
+						return
+					}
+				}
 			}
+		}()
+		disks := make(map[string]any)
+		wasBusy := false
+		for i := 0; ; i++ {
+			live := d.storage.LiveTask()
+			if i%12 == 0 || wasBusy && !live.Running {
+				select {
+				case request <- struct{}{}:
+				default:
+				}
+			}
+			wasBusy = live.Running
+			select {
+			case disks = <-updates:
+			default:
+			}
+			disks["Task"] = live
 			if e := enc.Encode(map[string]any{"OriginalCheck": d.originals.info(), "PatchReady": true, "Build": serviceBuild, "Transfers": heavyRequests.Load(), "DiskHealth": d.storage.Health(), "Accounts": d.users.snapshot(), "Port": d.port, "Devices": d.members(), "Rx": m.rx.Load(), "Tx": m.tx.Load(), "Files": m.count.Load(), "Bytes": m.size.Load(), "Covers": m.created.Load(), "Weekly": m.weekly.Load(), "Checking": m.busy.Load(), "Audit": m.audit.Load(), "Alert": m.alert.Load(), "Storage": disks, "Busy": d.storage.Active(), "Encoder": d.encoder() != ""}); e != nil {
 				return
 			}

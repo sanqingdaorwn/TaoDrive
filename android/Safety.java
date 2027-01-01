@@ -93,33 +93,39 @@ final class Safety {
     void badge(TextView view,Main.Cloud f,Library.Doc doc,boolean grid){
         if(a.selecting||a.inTrash){view.setVisibility(View.GONE);return;}
         String code=code(f,doc);
-        int color=code.endsWith("双份已验")?0xff13805b:code.contains("异常")?0xffbd3935:
-            code.equals("原件已验")?0xff346e98:code.equals("原件核验中")?0xff227cc3:
+        int color=code.endsWith("双份已验")?0xff08684d:code.contains("异常")?0xffbd3935:
+            code.equals("原件已验")?0xff346e98:code.equals("原件核验中")?0xff1e6294:
             code.equals("本轮未查")?0xff6b6460:code.contains("修复")?0xff7240ac:
-            code.equals("上传中")||code.equals("正在核验")?0xff227cc3:
-            code.contains("复查")?0xffb45807:code.contains("待核验")||code.contains("仅主盘")?0xff97710c:0xff607477;
+            code.equals("上传中")||code.equals("正在核验")?0xff1e6294:
+            code.contains("复查")?0xff8c4508:code.contains("待核验")||code.contains("仅主盘")?0xff765301:0xff4c6366;
         String compact=code.equals("原件已验")?"原件通过":code.equals("原件核验中")?"核验中":code.startsWith("曾有")?"曾异常":code.endsWith("双份已验")?"双份":code.equals("仅主盘")?"单份":code.contains("待确认")?"离线":
             code.contains("复查")?"待复查":code.contains("待核验")?"待验":code.contains("本机")?"本机":code.equals("正在核验")?"核验中":code.equals("正在修复")?"修复中":code;
-        view.setText(grid?(a.columns()>=4?compact:code):code.startsWith("☁")?"☁":code.contains("异常")?"!":"●");
+        String shortCode=code.contains("异常")?(code.startsWith("曾有")?"曾异常":"异常"):
+            code.contains("复查")?"复查":code.endsWith("双份已验")?"双份":code.contains("待确认")?"待查":
+            code.contains("单份")||code.equals("仅主盘")?"单份":code.equals("本轮未查")?"未查":compact;
+        view.setText(grid&&a.columns()<=3&&!a.stacked()?code:shortCode);
         view.setContentDescription(code);view.setTextColor(android.graphics.Color.WHITE);view.setBackground(a.bg(color,6));view.setVisibility(View.VISIBLE);
     }
     void refreshHealth(){
         if(diskText==null)return;
         StringBuilder s=new StringBuilder();
         if(health!=null){
-            for(String k:new String[]{"Main","Target","Warning"}){
+            for(String k:new String[]{"Warning"}){
                 String v=health.optString(k);
                 if(!v.isEmpty()){if(s.length()>0)s.append('\n');s.append(v);}
             }
         }
         diskText.setText(s);diskText.setVisibility(s.length()>0?View.VISIBLE:View.GONE);
         diskText.setTextColor(risk()?DriveUi.RED:DriveUi.MUTED);
-        if(release!=null){release.setEnabled(allowed());release.setAlpha(allowed()?1:.43f);}
+        if(release!=null){
+            release.setEnabled(allowed());release.setAlpha(1f);release.setTextColor(allowed()?DriveUi.GREEN:DriveUi.MUTED);
+            release.setText(allowed()?"释放空间":"暂不可清理");
+        }
     }
     void panel(LinearLayout parent){
         LinearLayout box=a.card(parent);a.pad(box,14,10);
         boolean owner=a.link!=null&&a.link.member.isEmpty();
-        a.bold(box,owner?"文件安全 · 智能释放空间":"个人库 · 副本检查",16,DriveUi.INK);a.gap(box,6);
+        a.titleRole(a.bold(box,owner?"文件安全":"个人库 · 副本检查",18,DriveUi.INK));a.gap(box,6);
         diskText=a.bold(box,"",13,DriveUi.MUTED);a.pad(diskText,0,5);
         line=a.txt(box,report,13,DriveUi.MUTED);if(a.busy)a.report=a.txt(box,a.status,12,DriveUi.GREEN);a.gap(box,4);
         LinearLayout line=a.row(box);
@@ -128,7 +134,7 @@ final class Safety {
         refreshHealth();
         a.action(line,"明细",v->details());
         if(owner)originals.panel(box);
-        a.action(box,"查看标识与清理规则",v->new AlertDialog.Builder(a).setTitle("文件安全状态")
+        a.action(box,"状态说明与清理规则",v->new AlertDialog.Builder(a).setTitle("文件安全状态")
             .setMessage("灰色 · 本机未确认归档\n蓝色 · 正在传输或原件核验\n原件已验 · 单独核对主库通过，备份另计\n黄色 · 仅主盘或尚未核验\n备份待确认 · 备份盘或索引不可读\n绿色 · 最近 24 小时内双份校验通过\n橙色 · 已验待复查，保留上轮结果\n紫色 · 正在修复备份\n红色 · 原件、备份或旧版核验异常\n曾有异常 · 来自往期报告，未证明当前仍损坏\n本轮未查 · 没有本次结论，磁盘保护时保留进度\n☁ · 没有匹配到可访问的手机原件\n\n状态是上次检查的记录。"+(owner?"释放前必须联网复查三份内容，只能经系统确认移入手机回收站。":"个人库可在 NAS 管理中心手动独立备份，手机端不支持清理原件。")).setPositiveButton("知道了",null).show());
     }
     static JSONObject check(Link nas,List<String> ids,boolean fresh)throws Exception{
