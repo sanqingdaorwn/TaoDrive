@@ -163,7 +163,7 @@ namespace TaoClient {
             using(var x=new X509Certificate2(cert))return DateTime.Now>=x.NotBefore&&DateTime.Now<=x.NotAfter;
         }
         HttpWebResponse Open(string method,string path,byte[] body,CancellationToken token,
-                long start=0,string tag=null,int length=0,Action<Stream> write=null){
+                long start=0,string tag=null,int length=0,Action<Stream> write=null,long end=-1){
             var endpoints=Account.hosts.OrderByDescending(h=>h==Account.last).Distinct();
             bool mismatch=false;
             foreach(string h in endpoints){
@@ -174,7 +174,7 @@ namespace TaoClient {
                 req.ReadWriteTimeout=120000;
                 req.ConnectionGroupName=Account.Identity;
                 if(tag!=null)req.Headers[HttpRequestHeader.IfNoneMatch]=tag;
-                if(start>0)req.AddRange(start);
+                if(end>=0)req.AddRange(start,end);else if(start>0)req.AddRange(start);
                 if(write!=null)req.AllowWriteStreamBuffering=false;
                 req.ServerCertificateValidationCallback=(sender,cert,chain,errors)=>{
                     bool ok=Trusted(cert);if(!ok)mismatch=true;return ok;
@@ -195,7 +195,7 @@ namespace TaoClient {
                         }
                         var reply=(HttpWebResponse)req.GetResponse();
                         if(tag!=null&&reply.StatusCode==HttpStatusCode.NotModified){Account.last=h;return reply;}
-                        if(reply.StatusCode!=(start>0?HttpStatusCode.PartialContent:HttpStatusCode.OK)){reply.Close();throw new IOException("服务返回意外状态。");}
+                        if(reply.StatusCode!=(end>=0||start>0?HttpStatusCode.PartialContent:HttpStatusCode.OK)){reply.Close();throw new IOException("服务返回意外状态。");}
                         Account.last=h;return reply;
                     }catch(WebException e){
                         token.ThrowIfCancellationRequested();

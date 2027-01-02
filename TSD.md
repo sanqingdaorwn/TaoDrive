@@ -1,4 +1,12 @@
-﻿# 桃夭云盘 0.9.17 · 技术交接与文件索引
+﻿# 桃夭云盘 0.9.18 · 技术交接与文件索引
+
+## 0.9.18 Windows 视频与文件浏览
+
+- client/VideoSource.cs 使用 DriveApi 的配对证书与鉴权请求 /file 的字节区间，每段 512 KiB，按当前影片缓存四段并预取一段。解码器通过自定义打开、读取、定位和关闭回调获取数据。NAS 兼容播放先轮询 /stream 的 prepare 模式，再对已生成的 MP4 按区间读取。每段都核对长度及范围，关闭窗口、切换项目或更换清晰度时取消旧请求。
+- client/NativeMovie.cs 动态加载应用目录下的 LibVLC 3.x x64。播放器独立工作线程控制播放、定位和解码器释放。client/Cinema.cs 管理播放状态、时间轴、音量、清晰度选择和错误恢复。client/PhotoViewer.cs 负责图像与视频切换，等待解码器停止后关闭窗口。
+- client/LibrarySurface.cs 绘制文件列、侧栏与搜索，缩略图最多两个并发请求，按当前账号保留至多 96 个缩略图结果。client/FluentKit.cs 负责圆角、图标按钮与内容区过渡。Client.cs 与 FolderView.cs 保留原有账户、文件和归档操作。
+- build-video.ps1 从锁定摘要的 VideoLAN.LibVLC.Windows 3.0.24 NuGet 包中提取 Windows x64 解码组件。可设置 TAO_LIBVLC_PACKAGE 指向本地 nupkg。build-windows.ps1 调用此脚本。build-installer.ps1 和 installer/client.iss 将 video 组件与许可打入安装包，package.ps1 另生成包含程序及 video 的便携包。分发时保留 installer/LibVLC-LICENSE.txt 与 LibVLC-NOTICE.txt。源码包提供构建步骤，原生 DLL 随二进制包分发。
+- 本版复用 0.9.17 的 Windows 在线更新协议与服务程序。发布端保持原签名身份。已编译和打包，按用户要求未执行实际视频播放、安装或传输测试。
 
 ## 0.9.17 电脑端安装与更新
 

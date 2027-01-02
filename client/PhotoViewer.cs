@@ -13,55 +13,97 @@ namespace TaoClient {
         readonly Button prev,next;
         readonly Label caption;
         readonly Canvas display;
+        readonly Cinema video;
+        readonly Panel bar;
         CancellationTokenSource loading;
+        bool closing,ready,expanded;
+        Rectangle saved;
+        FormWindowState prior;
         int index;
         internal Entry Current {get{return files[index];}}
         internal PhotoViewer(DriveApi source,Entry[] entries,int start){
             api=source;files=entries;index=start;
             AutoScaleMode=AutoScaleMode.Dpi;
             AutoScaleDimensions=new SizeF(96,96);
-            ClientSize=new Size(890,620);MinimumSize=new Size(580,360);
+            ClientSize=new Size(970,660);MinimumSize=new Size(605,392);
             Font=new Font("Microsoft YaHei UI",10);
             StartPosition=FormStartPosition.CenterParent;
-            BackColor=Color.FromArgb(16,29,27);ForeColor=Color.White;
+            BackColor=Color.FromArgb(11,16,20);ForeColor=Color.White;
             KeyPreview=true;
             display=new Canvas{Dock=DockStyle.Fill};
             Controls.Add(display);
-            var bar=new Panel{Dock=DockStyle.Bottom,Height=54,BackColor=Color.FromArgb(28,55,48)};
+            bar=new Panel{Dock=DockStyle.Bottom,Height=58,BackColor=Color.FromArgb(21,28,34)};
             Controls.Add(bar);
             prev=Tool(bar,"← 上一项",10,()=>ShowAt(index-1));
             next=Tool(bar,"下一项 →",109,()=>ShowAt(index+1));
             Tool(bar,"适合窗口",208,()=>display.Reset());
-            caption=new Label{TextAlign=ContentAlignment.MiddleRight,Bounds=new Rectangle(312,4,562,46),Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Top,AutoEllipsis=true};
+            caption=new Label{TextAlign=ContentAlignment.MiddleRight,Bounds=new Rectangle(310,5,637,45),Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Top,AutoEllipsis=true};
             bar.Controls.Add(caption);
-            KeyDown+=(s,e)=>{
-                if(e.KeyCode==Keys.Escape)Close();
-                else if(e.KeyCode==Keys.Left)ShowAt(index-1);
-                else if(e.KeyCode==Keys.Right)ShowAt(index+1);
-                else if(e.KeyCode==Keys.D0)display.Reset();
-                else if(e.KeyCode==Keys.Add||e.KeyCode==Keys.Oemplus)display.ScaleCenter(1.3f);
-                else if(e.KeyCode==Keys.Subtract||e.KeyCode==Keys.OemMinus)display.ScaleCenter(1/1.3f);
-                else return;
-                e.SuppressKeyPress=true;
-            };
+            video=new Cinema(source,delta=>ShowAt(index+delta),FullScreen){Dock=DockStyle.Fill,Visible=false};
+            Controls.Add(video);
+            video.BringToFront();
             Shown+=(s,e)=>ShowAt(index);
-            FormClosed+=(s,e)=>{if(loading!=null){loading.Cancel();loading=null;}};
+            FormClosing+=ClosingViewer;
         }
-        Button Tool(Control bar,string text,int x,Action action){
-            var b=new Button{Text=text,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(45,89,76),Bounds=new Rectangle(x,9,92,36),TabStop=false};
-            b.FlatAppearance.BorderSize=0;b.Click+=(s,e)=>action();bar.Controls.Add(b);return b;
+        void FullScreen(){
+            if(closing)return;
+            SuspendLayout();
+            if(!expanded){
+                var bounds=Screen.FromControl(this).Bounds;
+                saved=WindowState==FormWindowState.Normal?Bounds:RestoreBounds;prior=WindowState;
+                WindowState=FormWindowState.Normal;FormBorderStyle=FormBorderStyle.None;
+                Bounds=bounds;
+            }else{
+                FormBorderStyle=FormBorderStyle.Sizable;Bounds=saved;WindowState=prior;
+            }
+            expanded=!expanded;video.FullIcon(expanded);ResumeLayout(true);
+        }
+        protected override bool ProcessCmdKey(ref Message m,Keys keyData){
+            Keys key=keyData&Keys.KeyCode;
+            if(key==Keys.Escape){if(expanded)FullScreen();else Close();return true;}
+            if(closing)return base.ProcessCmdKey(ref m,keyData);
+            if(video.Visible&&video.HandleKey(key,(keyData&Keys.Control)!=0))return true;
+            if(key==Keys.Left)ShowAt(index-1);
+            else if(key==Keys.Right)ShowAt(index+1);
+            else if(key==Keys.F11||key==Keys.F)FullScreen();
+            else if(key==Keys.D0)display.Reset();
+            else if(key==Keys.Add||key==Keys.Oemplus)display.ScaleCenter(1.3f);
+            else if(key==Keys.Subtract||key==Keys.OemMinus)display.ScaleCenter(1/1.3f);
+            else return base.ProcessCmdKey(ref m,keyData);
+            return true;
+        }
+        async void ClosingViewer(object sender,FormClosingEventArgs e){
+            if(ready)return;
+            e.Cancel=true;
+            if(closing)return;
+            closing=true;Enabled=false;
+            if(loading!=null){loading.Cancel();loading=null;}
+            try{await video.Detach();}catch(Exception){}
+            if(IsDisposed)return;
+            ready=true;BeginInvoke((Action)Close);
+        }
+        Button Tool(Control panel,string text,int x,Action action){
+            var b=new ActionButton{Text=text,ForeColor=Color.White,BackColor=Color.FromArgb(41,55,65),Bounds=new Rectangle(x,10,92,38)};
+            b.Click+=(s,e)=>action();panel.Controls.Add(b);return b;
         }
         async void ShowAt(int at){
-            if(at<0||at>=files.Length||IsDisposed)return;
-            if(loading!=null)loading.Cancel();
-            var mine=loading=new CancellationTokenSource();
+            if(at<0||at>=files.Length||IsDisposed||closing)return;
+            if(loading!=null){loading.Cancel();loading=null;}
             index=at;
             Entry row=Current;
             prev.Enabled=at>0;next.Enabled=at+1<files.Length;
             Text=row.Name+"   ·   "+(at+1)+" / "+files.Length;
-            caption.Text=(row.Kind=="video"?"视频封面":row.DeletedAt>0?"回收站缩略图":"照片预览")+"   ·   滚轮缩放   拖动平移   双击复位   Esc 关闭";
-            display.Replace(null,"正在载入…");display.Focus();
+            bool movie=row.Kind=="video"&&row.DeletedAt==0;
+            display.Visible=bar.Visible=!movie;
+            video.Visible=movie;
+            display.Replace(null,"正在载入…");
+            if(movie){video.BringToFront();video.ShowVideo(row,index,files.Length);return;}
+            var mine=loading=new CancellationTokenSource();
+            caption.Text=row.DeletedAt>0?"回收站预览   ·   还原后可查看原件":"滚轮缩放   拖动平移   双击复位   F 全屏   Esc 关闭";
+            display.Focus();
             try{
+                await video.Detach();
+                if(loading!=mine||IsDisposed)return;
                 byte[] bytes=await Task.Run(()=>api.Preview(row,mine.Token));
                 if(loading!=mine||IsDisposed)return;
                 using(var data=new MemoryStream(bytes))

@@ -3,8 +3,9 @@ $ErrorActionPreference='Stop'
 Push-Location $PSScriptRoot
 try{
     if(!$Compiler){$Compiler=(Get-Command ISCC.exe).Source}
-    $version='0.9.17';$build=26
+    $version='0.9.18';$build=27
     if((Get-Item .\release\TaoClient.exe).VersionInfo.FileVersion -ne "$version.0"){throw 'Compile TaoClient first.'}
+    if(!(Test-Path -LiteralPath 'release\video\plugins\access\libaccess_imem_plugin.dll')){& "$PSScriptRoot\build-video.ps1"}
     & $Compiler '/Qp' 'installer\client.iss'
     if($LASTEXITCODE){throw 'Setup compilation failed.'}
     $file=Get-Item "release\TaoClient-Setup-$version.exe"
@@ -16,7 +17,7 @@ try{
     try{
         $pub=[Convert]::ToBase64String($rsa.ExportParameters($false).Modulus)
         if(!(Get-Content -LiteralPath client\WindowsRelease.cs -Raw -Encoding UTF8).Contains('"'+$pub+'"')){throw 'Unexpected release key'}
-        $info=[ordered]@{Package='cn.taodrive.windows.x64';Name=$version;Version=$build;Size=$file.Length;SHA256=(Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant();Notes='新增中文安装向导与 NAS 下发更新。连接后自动检查，也可点击左下角「检查更新」。下载支持续传，安装前核对发布签名，保留原有配对。'}
+        $info=[ordered]@{Package='cn.taodrive.windows.x64';Name=$version;Version=$build;Size=$file.Length;SHA256=(Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant();Notes='双击 NAS 视频即可在线播放原画，可拖动进度、暂停、全屏，支持切换到 1080p、720p 或 480p 兼容转码。新版导航和工具栏位置固定，内容区切换时轻微滑动淡入。列表可见区域按需加载封面。内置播放组件，无需另装 VLC。'}
         $bytes=[Text.Encoding]::UTF8.GetBytes((@($info.Package,$version,$build,$file.Length,$info.SHA256)-join [char]10))
         $sig=$rsa.SignData($bytes,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)
         $info.Signature=[Convert]::ToBase64String($sig)

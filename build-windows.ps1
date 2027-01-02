@@ -9,6 +9,7 @@ try {
     if ($LASTEXITCODE) {throw 'Could not compile TaoDesk'}
     & $compiler @options /out:release\TaoClient.exe /win32icon:client\TaoClient.ico /reference:System.Security.dll client\*.cs
     if ($LASTEXITCODE) {throw 'Could not compile TaoClient'}
+    & "$PSScriptRoot\build-video.ps1"
     Set-Location server
     & go build -trimpath -buildvcs=false -o ../release/TaoDrive.exe .
     if ($LASTEXITCODE) {throw 'Could not compile TaoDrive'}

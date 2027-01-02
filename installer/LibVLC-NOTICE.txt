@@ -1,0 +1,11 @@
+TaoDrive for Windows uses LibVLC 3.0.24 (x64) from VideoLAN and the VLC authors.
+The DLLs are separate, unmodified dynamically loaded components from the
+VideoLAN.LibVLC.Windows package. Only a subset of the modules is installed.
+License of the package: GNU LGPL v2.1 or later. See LibVLC-LICENSE.txt.
+You may replace the library with a compatible version and debug modifications
+to it. The TaoDrive client source and build script are available in the
+TaoDrive release source ZIP. No installed copy of VLC is required.
+Package: https://www.nuget.org/packages/VideoLAN.LibVLC.Windows/3.0.24
+LibVLC source: https://code.videolan.org/videolan/vlc/-/tree/3.0.24
+Source archives and third-party contributions: https://download.videolan.org/pub/videolan/vlc/3.0.24/
+Package build scripts: https://code.videolan.org/videolan/libvlc-nuget

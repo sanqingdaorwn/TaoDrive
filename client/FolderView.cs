@@ -17,13 +17,17 @@ namespace TaoClient {
         string[] retryPaths;
         bool inFolders { get{return tab==FoldersTab;} }
         void SetSection(int n){
-            if(n==FoldersTab&&inFolders)currentPath="";
-            tab=n;query.Clear();Filter();
+            int from=tab==FoldersTab?0:tab+1,to=n==FoldersTab?0:n+1;
+            if(from==to&&query.Text==""&&(!inFolders||currentPath==""))return;
+            SwapView(()=>{
+                if(n==FoldersTab&&inFolders)currentPath="";
+                tab=n;query.Clear();Filter();
+            },to>=from?1:-1);
         }
         void Go(string path,bool selectChild=false){
             if(work!=null||archive==null||!archive.HasDirectory(path))return;
             string oldPath=currentPath;
-            currentPath=path;query.Clear();Filter();
+            SwapView(()=>{currentPath=path;query.Clear();Filter();},path.Length<oldPath.Length?-1:1);
             if(selectChild){
                 int i=Array.FindIndex(rows,e=>e.Directory&&e.ID=="dir:"+oldPath);
                 if(i>=0){grid.SelectedIndices.Add(i);grid.EnsureVisible(i);grid.Items[i].Focused=true;}
@@ -59,7 +63,7 @@ namespace TaoClient {
             crumb.AccessibleName=inFolders?"当前位置 "+path+"，点击选择上级目录":"当前分类 "+Sections[tab];
         }
         static ImageList RowImages(){
-            var images=new ImageList{ImageSize=new Size(30,38),ColorDepth=ColorDepth.Depth32Bit};
+            var images=new ImageList{ImageSize=new Size(30,48),ColorDepth=ColorDepth.Depth32Bit};
             for(int i=0;i<2;i++){
                 var image=new Bitmap(30,38);
                 using(var g=Graphics.FromImage(image)){
@@ -84,7 +88,7 @@ namespace TaoClient {
         ListViewItem Describe(Entry f,int i){
             string from=String.Join(" · ",f.Folders??new string[0]);
             string detail=f.Directory?f.FileCount.ToString("N0")+" 个文件":inFolders?(String.IsNullOrEmpty(f.PathLabel)?"根目录":f.PathLabel):from;
-            string kind=f.Directory?"文件夹":Sections[Array.IndexOf(Types,f.Kind)];
+            string kind=f.Directory?"文件夹":f.Kind=="file"?"文件":Sections[Array.IndexOf(Types,f.Kind)];
             string name=f.Name;
             var row=new ListViewItem(new[]{name,kind,Bytes(f.Size),Date(tab==5?f.ExpiresAt:f.DisplayTime),detail},f.Directory?0:1);
             row.ToolTipText=inFolders?ArchiveTree.Join(f.PathLabel??"",f.Name)+"\r\n"+(f.Directory?detail:Bytes(f.Size)):name+"\r\n归档于 "+Date(f.When)+"\r\n"+from;
