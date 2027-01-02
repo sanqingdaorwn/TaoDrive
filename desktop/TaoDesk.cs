@@ -187,7 +187,7 @@ partial class Desk:Form {
     }
     const string runKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     Desk(bool silent){
-        Text="桃夭云盘 0.9.14  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
+        Text="桃夭云盘 0.9.17  ·  管理中心";BackColor=Paper;Font=new Font("Microsoft YaHei UI",10);ForeColor=Ink;
         StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
         ClientSize=new Size(890,716);MinimumSize=new Size(750,560);AutoScroll=true;
         AutoScrollMinSize=new Size(888,684);

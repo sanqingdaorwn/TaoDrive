@@ -10,8 +10,8 @@ using System.Threading.Tasks;
 using System.Net;
 using System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("0.9.16.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.9.16.0")]
+[assembly: System.Reflection.AssemblyVersion("0.9.17.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.9.17.0")]
 [assembly: System.Reflection.AssemblyProduct("桃夭云盘 Windows 客户端")]
 
 namespace TaoClient {
@@ -56,7 +56,7 @@ namespace TaoClient {
         Entry[] rows=new Entry[0];
         int tab=FoldersTab,sortColumn=3;
         bool descending=true,selecting;
-        const string Version="0.9.16";
+        const string Version=WindowsRelease.Current;
         readonly System.Windows.Forms.Timer typing=new System.Windows.Forms.Timer{Interval=200};
         CancellationTokenSource work;
         public ClientWindow(){
@@ -65,7 +65,7 @@ namespace TaoClient {
             StartPosition=FormStartPosition.CenterScreen;
             Font=new Font("Microsoft YaHei UI",10);
             AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
-            ClientSize=new Size(1050,680);MinimumSize=new Size(990,618);BackColor=Paper;ForeColor=Ink;
+            ClientSize=new Size(1050,680);MinimumSize=new Size(990,680);BackColor=Paper;ForeColor=Ink;
             var rail=PanelAt(this,0,0,213,680,Forest);rail.Anchor=AnchorStyles.Left|AnchorStyles.Top|AnchorStyles.Bottom;
             rail.Paint+=(s,e)=>{
                 e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
@@ -92,6 +92,7 @@ namespace TaoClient {
                 var b=nav[i]=ButtonAt(rail,"    "+Sections[i],15,214+44*pos+(i==5?9:0),183,39,()=>SetSection(k),false);
                 b.TextAlign=ContentAlignment.MiddleLeft;b.FlatAppearance.MouseOverBackColor=Color.FromArgb(42,104,88);
             }
+            UpdateButton(rail);
             var bottom=LabelAt(rail,"TaoDrive   /   "+Version,25,622,176,27,10,Color.FromArgb(151,193,178),false);
             bottom.Anchor=AnchorStyles.Left|AnchorStyles.Bottom;
             title=LabelAt(this,"全部文件",244,20,332,47,20,Ink,true);
@@ -199,6 +200,7 @@ namespace TaoClient {
             retry.Text=retryPaths==null?"重试失败项":"重试上传";
             retry.Visible=idle&&(retryPaths!=null||(pending!=null&&pending.Owner==api));stop.Visible=!idle;meter.Visible=!idle;
             picker.Enabled=add.Enabled=idle;forget.Enabled=refresh.Enabled=connected;
+            updates.Enabled=connected;
             query.Enabled=idle;grid.Enabled=idle;
             foreach(var b in nav)b.Enabled=idle;
             chooseFolder.Enabled=send.Enabled=connected&&tab!=5;
@@ -284,7 +286,7 @@ namespace TaoClient {
             menu.Show(picker,0,picker.Height);
         }
         void Switch(Connection c){
-            if(work!=null)return;pending=null;picker.Text=c==null?"尚未连接":" ▾  "+c.ToString();
+            if(work!=null)return;ForgetUpdate();pending=null;picker.Text=c==null?"尚未连接":" ▾  "+c.ToString();
             api=c==null?null:new DriveApi(c);snapshot=null;archive=null;retryPaths=null;tab=FoldersTab;currentPath="";query.Clear();Filter();Notice("");
             if(api!=null)RefreshData();
         }
@@ -343,7 +345,7 @@ namespace TaoClient {
                     Notice("正在更新文件列表…");
                     var data=await Task.Run(()=>api.Browse(ct));
                     var tree=await Task.Run(()=>new ArchiveTree(api,data,ct));
-                    snapshot=data;archive=tree;
+                    snapshot=data;archive=tree;AutomaticUpdate();
                     Filter(true);
                 }
                 Notice(msg,pending!=null&&pending.Error!=null&&msg.Contains("失败"));
@@ -480,7 +482,10 @@ namespace TaoClient {
             ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
             ServicePointManager.Expect100Continue=false;
             Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new ClientWindow());
+            using(var active=new Mutex(false,@"Local\TaoDrive_Windows_Client_09")){
+                Application.Run(new ClientWindow());
+                GC.KeepAlive(active);
+            }
         }
     }
 }

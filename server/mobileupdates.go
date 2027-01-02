@@ -10,10 +10,11 @@ import (
 	"time"
 )
 
-// Only the local Windows console can change these pointers. APK objects are
+// Only the local Windows console can change these pointers. Objects are
 // immutable and selected solely from a validated channel + content ID.
 type mobileRelease struct {
 	Package, Name, Notes, SHA256 string
+	Signature                    string `json:",omitempty"`
 	Version                      int
 	Size                         int64
 }
@@ -50,6 +51,11 @@ func (d *Drive) updates(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	pkg := mobilePackage(channel)
+	extension, contentType := ".apk", "application/vnd.android.package-archive"
+	windows := !legacy && channel == "windows"
+	if windows {
+		pkg, extension, contentType = "cn.taodrive.windows.x64", ".exe", "application/octet-stream"
+	}
 	if pkg == "" {
 		bad(w, 400)
 		return
@@ -60,11 +66,11 @@ func (d *Drive) updates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var v mobileRelease
-	if err != nil || len(data) > 65536 || json.Unmarshal(data, &v) != nil || v.Package != pkg || v.Version <= 0 || v.Size <= 0 || v.Size > 512<<20 || !valid.MatchString(v.SHA256) {
+	if err != nil || len(data) > 65536 || json.Unmarshal(data, &v) != nil || v.Package != pkg || v.Version <= 0 || v.Size <= 0 || v.Size > 512<<20 || !valid.MatchString(v.SHA256) || (windows && (v.Size > 128<<20 || len(v.Signature) != 512)) {
 		bad(w, 503)
 		return
 	}
-	path := filepath.Join(dir, channel, v.SHA256+".apk")
+	path := filepath.Join(dir, channel, v.SHA256+extension)
 	st, e := os.Lstat(path)
 	if e != nil || !st.Mode().IsRegular() || st.Size() != v.Size {
 		bad(w, 503)
@@ -84,9 +90,10 @@ func (d *Drive) updates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
-	w.Header().Set("Content-Type", "application/vnd.android.package-archive")
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("ETag", "\""+v.SHA256+"\"")
 	heavyRequests.Add(1)
 	defer func() { heavyRequests.Add(-1); lastDemand.Store(time.Now().UnixMilli()) }()
-	http.ServeContent(w, r, channel+".apk", st.ModTime(), f)
+	http.ServeContent(w, r, channel+extension, st.ModTime(), f)
 }

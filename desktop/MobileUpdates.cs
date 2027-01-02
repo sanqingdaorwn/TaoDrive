@@ -129,7 +129,8 @@ partial class Desk {
     void MobileUpdates(){
         string dir=Path.Combine(home,"Updates"),legacy=Path.Combine(dir,"legacy-channel.txt");
         using(var win=new Form{Text="客户端更新管理",ClientSize=new Size(694,538),StartPosition=FormStartPosition.CenterParent,Font=Font,BackColor=Paper,AllowDrop=true,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog}){
-            var live=TextAt(win,"",20,8,650,60,10,Ink,true);
+            var live=TextAt(win,"",20,8,482,60,10,Ink,true);
+            Btn(win,"Windows 更新",516,20,156,WindowsUpdates);
             var drop=TextAt(win,"将一个 APK 拖到窗口中，或点击右侧选择",20,76,478,59,11,Green,true);
             drop.BackColor=Color.White;drop.TextAlign=ContentAlignment.MiddleCenter;
             var detail=TextAt(win,"仅发布自己信任的安装包，手机安装前会核对签名。",22,139,650,34,9,Grey,false);

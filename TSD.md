@@ -1,4 +1,10 @@
-﻿# 桃夭云盘 0.9.16 · 技术交接与文件索引
+﻿# 桃夭云盘 0.9.17 · 技术交接与文件索引
+
+## 0.9.17 电脑端安装与更新
+
+- client/WindowsUpdate.cs 在首次成功读取归档后及每六小时轮询 /updates?channel=windows，主动检查与上传互斥。只允许对当前配对服务器作带认证的 HTTPS 请求，固定渠道、构建号与摘要。确认后续传到账号本机的按摘要分隔的临时目录，校验后打开安装向导。
+- client/WindowsRelease.cs 与管理中心共用发行公钥，核对签名和文件摘要。签名覆盖包身份、版本名、构建、字节数和 SHA-256。说明由本地管理员编辑。桌面程序通过 desktop/WindowsUpdates.cs 接受签名 ZIP。server/mobileupdates.go 在已认证的现有 API 上增加 windows，使用独立 windows.json 和 windows/<sha>.exe。旧入口不会发放 EXE。手机和服务端补丁协议不变。
+- installer/client.iss 是 Inno Setup 的安装脚本，生成按用户安装的向导和卸载入口。先运行 build-windows.ps1，再用 PowerShell 7 运行 build-installer.ps1 -Compiler 指定的ISCC路径。使用 Inno Setup 6.7.3，Languages 需有相同版本项目提供的 ChineseSimplified.isl。普通编译生成安装包，-Publish 额外生成发行 ZIP，要求原发行账号的 Windows CNG 签名密钥。密钥不随工程分发。正式机换机前须为现有客户端发布可信公钥迁移版本。package.ps1 用于汇总已发布程序及原渠道安卓包。
 
 ## 1. 版本与新增入口
 
