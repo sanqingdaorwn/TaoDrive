@@ -18,7 +18,7 @@ namespace TaoClient {
         }
         [DllImport("kernel32.dll",SetLastError=true)]
         static extern bool GetFileInformationByHandle(SafeFileHandle file,out FileInfoNative value);
-        static string FileIdentity(FileStream file){
+        internal static string FileIdentity(FileStream file){
             FileInfoNative data;
             if(!GetFileInformationByHandle(file.SafeFileHandle,out data)||data.Links!=1||
                 ((FileAttributes)data.Attributes&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
@@ -79,6 +79,17 @@ namespace TaoClient {
         }
         internal string Download(Entry item,string directory,Action<string,long,long> progress,CancellationToken token){
             string root=Path.GetFullPath(directory);
+            if(item.Virtual&&item.Size==0&&item.ID==""){
+                token.ThrowIfCancellationRequested();
+                string file=SafeName(item.Name);
+                for(int i=0;i<10000;i++){
+                    string target=Path.Combine(root,i==0?file:Path.GetFileNameWithoutExtension(file)+" ("+i+")"+Path.GetExtension(file));
+                    if(File.Exists(target)||Directory.Exists(target))continue;
+                    try{using(File.Open(target,FileMode.CreateNew,FileAccess.Write,FileShare.None)){}return target;}
+                    catch(IOException){if(!File.Exists(target))throw;}
+                }
+                throw new IOException("同名文件过多。");
+            }
             string key=Digest(Encoding.UTF8.GetBytes(Account.Identity+"|"+item.ID+"|"+root));
             string folder=Path.Combine(Profiles.Folder,"Resume");
             Directory.CreateDirectory(folder);

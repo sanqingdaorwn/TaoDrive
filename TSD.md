@@ -1,13 +1,23 @@
-﻿# 桃夭云盘 0.9.15 · 技术交接与文件索引
+﻿# 桃夭云盘 0.9.16 · 技术交接与文件索引
 
 ## 1. 版本与新增入口
 
-以 0.9.14 交付工程为基础，沿用多用户、直连、管理端与回收站修复。源码路径相对工程目录，安装包及恢复边界见《使用与交接》。手机客户端版本号 24，包名 cn.taodrive，独立预览包为 cn.taodrive.preview091。
+以 0.9.15 交付工程为基础，沿用多用户、直连、管理端与回收站修复。源码路径相对工程目录，安装包及恢复边界见《使用与交接》。手机客户端版本号 24，包名 cn.taodrive，独立预览包为 cn.taodrive.preview091。
 
 - client/Client.cs 管理账号、筛选、文件夹拖入、预览与传输重试。client/DriveApi.cs 负责凭据保存、配对、接口请求和传输校验。client/TaoClient.ico 为图标。release/TaoClient.exe 可独立运行。
 - desktop/Users.cs 管理用户与备份，server/users.go 在同一端口按用户标识路由并检查完整凭据。管理指令由本机控制通道发起。主库位于 TaoVault，普通用户位于 TaoUsers/<用户编号>，账号表在 Catalog/Library.sqlite，不可当缓存删除。member.go 负责普通用户独立备份和恢复，主库任务不包含普通用户。
 - 手机首页通过 android/Safety.java 和 ReplicaClient.java 发出任务指令并缓存报告。server/checks.go 与 internal/storage/review.go 在服务端执行。每个账号各自保存结果，TLS 证书相同也不代表相同账号。旧手机检查服务已移出 APK，历史源码和相应的旧用例在 qa/Legacy-*.java.txt。
 - QA 源码包括 server/users_test.go、server/internal/pool/users_test.go、server/windows_client_test.go、qa/ClientFlow.cs、qa/control_flow.py、qa/SafetyFlowTest.java。qa/windows-tests.ps1 和 qa/android-tests.ps1 为历史测试入口。
+
+### 0.9.16 Windows 选择性归档
+
+- Windows 普通客户端更新到 0.9.16。NAS 的管理程序、后台和补丁保留 0.9.14 构建 23。安卓沿用 0.9.15 构建 24。单独编译客户端可使用 build-windows.ps1 中针对 client 目录的 csc 命令，目标是 .NET Framework x64。package.ps1 单独核对客户端 FileVersion，源码包采用 0.9.16 版本号。
+- client/Client.cs 管理用户切换、虚拟文件列表、筛选、上传拖放、传输状态和工具栏。FolderView.cs 管理文件夹图标、浏览路径、回到父级、键盘操作、上传清单及两种模式。文件夹行不会传给原件改名、下载或回收接口。
+- client/FolderPlan.cs 按选区建立一次性任务。移除选区中重复的子目录，拒绝整盘和受保护目录。记录相对路径、标识、长度、属性、修改时间和保留原因。仅发送以「电脑上传」为根的来源标签，不上送用户目录绝对路径。手动整理过的原件若未能保存新标签则停止清理。
+- client/FolderUpload.cs 在工作线程分阶段调用 DriveApi.SendContent、/verify、/sources、/manifest。整批完成后检查本地摘要和活动归档，再交给回收站。上传支持服务器原来的偏移续传，重试重新列出范围并等待确认。分批上传已成功的原件不因取消回滚。
+- client/ArchiveTree.cs 从每个活动原件的 Folders 生成目录，按完整路径和摘要建立索引。内容寻址的旧服务不能表示空文件和多名称，遇到这些情况另存普通小型 JSON 文档，格式 TaoDrive.Tree.1，归入「电脑目录记录」。Content 为 null 代表空目录，空字符串代表零字节文件，其他值必须是仍在相应目录的活动原件 ID。每页最多 64 条上传。客户端校验文档名称、摘要、结构与相对路径，仅用作显示，不按服务端路径写入本机。原件移入回收站后别名不会让它重新出现。
+- client/Resume.cs 延用已校验的断点下载与同名另存。零字节文件按目录记录另建空文件。client/RecycleGuard.cs 仅向 Windows Shell 提交已核对的文件，逐项检查允许列表、回收标志、文件标识和数据流。目录保留。用户中途停止时报告已处理数量。无递归删除或直接擦除的回退路径。
+- 核对限于主库原件和目录，未将备份盘成功设为前提。保留独立备份。按用户要求仅编译打包，功能实测由用户进行。
 
 ### 0.9.15 Android 动效与固定布局
 

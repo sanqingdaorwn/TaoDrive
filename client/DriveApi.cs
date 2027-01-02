@@ -37,8 +37,14 @@ namespace TaoClient {
         public long ExpiresAt {get;set;}
         public string[] Folders {get;set;}
         public string Media {get;set;}
+        internal bool Directory,Virtual;
+        internal int FileCount;
+        internal string PathLabel;
+        internal string RowKey {get{return ID+"\0"+PathLabel+"\0"+(Virtual?Name:"");}}
+        internal Entry CopyForFolder(){return (Entry)MemberwiseClone();}
         public string Kind {
             get {
+                if(Directory)return ArchiveTree.DirectoryKind;
                 if(Media=="photo"||Media=="video"||Media=="audio")return Media;
                 return TypeFor(Name);
             }
@@ -279,9 +285,17 @@ namespace TaoClient {
                 if(reply.Changed!=rows.Length)throw new IOException("部分文件状态已改变，请刷新后检查。");
             }
         }
-        internal void Upload(string path,string folder,Action<string,long,long> progress,CancellationToken token){
+        internal void Upload(string path,Action<string,long,long> progress,CancellationToken token){
+            Upload(path,RootLabel,progress,token);
+        }
+        internal string Upload(string path,string folder,Action<string,long,long> progress,CancellationToken token){
             if(Encoding.UTF8.GetByteCount(folder)>2048)throw new IOException("来源目录过长。");string name=Path.GetFileName(path);
             using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,262144,FileOptions.SequentialScan)){
+                return SendContent(file,name,folder,(long)(File.GetLastWriteTimeUtc(path)-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalMilliseconds,progress,token);
+            }
+        }
+        internal string SendContent(Stream file,string name,string folder,long modified,Action<string,long,long> progress,CancellationToken token){
+                if(Encoding.UTF8.GetByteCount(folder)>2048)throw new IOException("来源目录过长。");
                 long size=file.Length;
                 if(size<=0||size>(1L<<40))throw new IOException("服务端仅接受非空且不超过 1 TiB 的文件。");
                 byte[] buf=new byte[512*1024];
@@ -334,10 +348,10 @@ namespace TaoClient {
                 progress("核对原件",size,size);
                 if(ack.offset!=size||Decode<Ack>(Send("GET","/verify?id="+id,null,token)).verified!=id)
                     throw new IOException("NAS 校验失败，手机和电脑原件均保留。");
-                var info=new {ID=id,Folder=folder,Media=Entry.TypeFor(name),Modified=(long)(File.GetLastWriteTimeUtc(path)-new DateTime(1970,1,1)).TotalMilliseconds};
+                var info=new {ID=id,Folder=folder,Media=Entry.TypeFor(name),Modified=modified};
                 if(Decode<Ack>(Send("POST","/sources",Encode(new[]{info}),token)).stored!=1)
                     throw new IOException("原件已核对，归档目录未确认。可重试此项。");
-            }
+                return id;
         }
         internal static string SafeName(string name){
             string s=new string((name??"").Select(c=>Path.GetInvalidFileNameChars().Contains(c)||Char.IsControl(c)?'_':c).ToArray()).Trim().TrimEnd('.');

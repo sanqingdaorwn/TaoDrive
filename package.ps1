@@ -4,7 +4,9 @@ Push-Location $PSScriptRoot
 try {
     $output=Split-Path $PSScriptRoot -Parent
     $version="0.9.15"
-    # This release updates Android only. Keep patch identity tied to the shipped desktop binaries.
+    # The new Windows client is independent of the NAS service and Android packages.
+    $releaseVersion="0.9.16"
+    if ((Get-Item -LiteralPath 'release\TaoClient.exe').VersionInfo.FileVersion -ne "$releaseVersion.0"){throw "Windows client version differs"}
     $windowsVersion="0.9.14"
     $windowsBuild=23
     $metadata=[xml](Get-Content -LiteralPath android\AndroidManifest.xml -Raw -Encoding UTF8)
@@ -29,7 +31,7 @@ try {
     Compress-Archive -LiteralPath "release\TaoDesk.exe","release\TaoDrive.exe","release\TaoPatch.json","release\00-一键启动服务端.cmd" -DestinationPath "$output\TaoDrive-$windowsVersion-服务端升级补丁.zip" -CompressionLevel Fastest -Force
     # Preserve relative folders in the source archive.
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zipPath="$output\TaoDrive-source-$version.zip"
+    $zipPath="$output\TaoDrive-source-$releaseVersion.zip"
     $sourceFiles=@(Get-ChildItem -LiteralPath "server","desktop","android","client","qa","signing" -File -Recurse | Where-Object { $_.FullName -notmatch '[\\/](build|\.gradle|\.git)[\\/]' -and $_.Extension -in '.go','.mod','.sum','.cs','.ico','.java','.jar','.xml','.ps1','.gradle','.py','.txt','.apk' })
     $sourceFiles+=Get-Item -LiteralPath ($common+@("使用与交接.md","TSD.md","界面设计.md","build.ps1","build-windows.ps1","build-server.ps1","build-apk.ps1","build-android-test.ps1","CheckQR.java","selftest.py","package.ps1"))
     $outStream=[IO.File]::Open($zipPath,[IO.FileMode]::Create,[IO.FileAccess]::Write)
