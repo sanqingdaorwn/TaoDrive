@@ -1,0 +1,10 @@
+<resources>
+    <style name="TaoSheetMotion">
+        <item name="android:windowEnterAnimation">@anim/tao_sheet_in</item>
+        <item name="android:windowExitAnimation">@anim/tao_sheet_out</item>
+    </style>
+    <style name="TaoPhotoMotion">
+        <item name="android:windowEnterAnimation">@anim/tao_photo_in</item>
+        <item name="android:windowExitAnimation">@anim/tao_photo_out</item>
+    </style>
+</resources>

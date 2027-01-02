@@ -45,10 +45,11 @@ final class PhotoView extends Dialog {
             photos.add((Main.Cloud)o);
         int start=photos.indexOf(first);
         if(start<0){photos.clear();photos.add(first);start=0;}
-        LinearLayout root=a.col(null);root.setBackgroundColor(0xff0b1011);
+        WindowMotion.dialog(a,getWindow(),false);
+        FrameLayout root=new FrameLayout(a);root.setBackgroundColor(0xff0b1011);
         root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),
             i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
-        bar=a.row(root);a.pad(bar,6,3);bar.setBackgroundColor(0xff151e20);
+        bar=a.row(null);a.pad(bar,6,3);WindowMotion.overlay(bar,true);
         control(bar,"关闭",v->dismiss());
         title=a.shortText(a.bold(bar,"",16,Color.WHITE));a.weight(title);title.setGravity(Gravity.CENTER);title.setFontFeatureSettings("tnum");
         star=control(bar,"☆",v->{
@@ -59,7 +60,7 @@ final class PhotoView extends Dialog {
         });star.setTextSize(23);
         control(bar,"更多",v->{Main.Cloud f=item();dismiss();a.options(f);});
         viewport=new FrameLayout(a);viewport.setClipChildren(true);
-        root.addView(viewport,a.params(-1,0));a.weight(viewport);
+        root.addView(viewport,new FrameLayout.LayoutParams(-1,-1));
         left=side();right=side();
         image=new ZoomPhoto(a,new ZoomPhoto.Listener(){
             public boolean animating(){return motion!=null;}
@@ -75,8 +76,8 @@ final class PhotoView extends Dialog {
                 animateTo(!cancel&&valid(current+direction)&&(far||fling)?direction:0);
             }
             public void chrome(){
-                int v=bar.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE;
-                bar.setVisibility(v);bottom.setVisibility(v);
+                controlsVisible=!controlsVisible;
+                WindowMotion.bars(bar,bottom,controlsVisible);
             }
             public void zoomChanged(float f){
                 if(zoom!=null){
@@ -86,11 +87,13 @@ final class PhotoView extends Dialog {
             }
         });
         viewport.addView(image,new FrameLayout.LayoutParams(-1,-1));
-        bottom=a.col(root);a.pad(bottom,10,8);bottom.setBackgroundColor(0xff151e20);
+        bottom=a.col(null);a.pad(bottom,10,8);WindowMotion.overlay(bottom,false);
+        root.addView(bar,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
+        root.addView(bottom,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
         taken=a.shortText(a.bold(bottom,"",16,Color.WHITE));taken.setGravity(Gravity.CENTER);
         a.gap(bottom,4);
         detail=a.txt(bottom,"",13,0xffc5d8d1);detail.setGravity(Gravity.CENTER);
-        detail.setMaxLines(3);detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        detail.setLines(2);detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
         a.gap(bottom,9);LinearLayout footer=a.stacked()?a.strip(bottom):a.row(bottom);
         footer.setBackground(a.bg(0xff243133,18));footer.setGravity(Gravity.CENTER);
         prev=control(footer,"上一张",v->animateTo(-1));
@@ -105,7 +108,7 @@ final class PhotoView extends Dialog {
         setContentView(root);setOnDismissListener(d->dispose());
         show();load(start,null);
     }
-    private boolean changed;
+    private boolean changed,controlsVisible=true;
     Main.Cloud item(){return photos.get(current);}
     String currentId(){return item().id;}
     boolean valid(int i){return i>=0&&i<photos.size();}

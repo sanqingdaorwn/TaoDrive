@@ -120,7 +120,7 @@ final class TransferRun {
         if(r==null||!Transfers.running||bar==null||metrics==null)return;
         int done=r.complete();
         if(r.count>0){
-            bar.setIndeterminate(false);bar.setMax(r.count);bar.setProgress(done);
+            bar.setIndeterminate(false);bar.setMax(r.count);bar.setProgress(done,android.animation.ValueAnimator.areAnimatorsEnabled());
             int value=(int)Math.min(100,done*100L/r.count);
             if(percent!=null){percent.setText(value+"%");percent.setContentDescription("已处理 "+value+"% 的文件");}
         }

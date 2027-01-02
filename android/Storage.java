@@ -33,7 +33,7 @@ public final class Storage extends DriveUi {
         back.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);back.setBackground(touch(0,24));asButton(back);
         back.setOnClickListener(v->finish());
         TextView title=bold(head,"存储与备份",20,INK);weight(title);pad(title,4,10);titleRole(title);
-        refresh=action(head,"刷新",v->request("?refresh=1",null,null));
+        refresh=action(head,"刷新",v->request("?refresh=1",null,null));refresh.setMinWidth(Math.max(dp(66),(int)refresh.getPaint().measureText("读取中")+dp(14)));
         scroll=new ScrollView(this);scroll.setVerticalScrollBarEnabled(false);root.addView(scroll,params(MATCH,0));weight(scroll);
         body=col(null);pad(body,inset(),8);scroll.addView(body);
         setContentView(root);
@@ -323,7 +323,7 @@ public final class Storage extends DriveUi {
         });
         line(more);info(more,REFRESH,"备份任务记录","最近 50 次备份与恢复",v->records(logs));
         gap(body,12);txt(body,"容量包含整块分区上的所有文件。备份由 NAS 本机执行，历史版本不会自动清理。",12,MUTED);gap(body,22);
-        scroll.post(()->scroll.scrollTo(0,y));
+        Main.keepScroll(scroll,y);
     }
     void chooseDisk(){
         JSONArray options=state.optJSONArray("Choices");

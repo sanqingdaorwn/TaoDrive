@@ -95,11 +95,11 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
     float speed=1f;
     TextView speedKey,qualityKey;
     final Runnable hideTip=()->{if(ready&&!error&&playing)message(video?"":"正在播放音频");};
+    int layoutFlags(){return View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;}
     void full(boolean on){
         immersive=on;
-        topBar.setVisibility(on?View.GONE:View.VISIBLE);
-        bottomBar.setVisibility(on?View.GONE:View.VISIBLE);
-        getWindow().getDecorView().setSystemUiVisibility(on?View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY:0);
+        WindowMotion.bars(topBar,bottomBar,!on);
+        getWindow().getDecorView().setSystemUiVisibility(layoutFlags()|(on?View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY:0));
         if(Build.VERSION.SDK_INT>=30){
             WindowInsetsController controller=getWindow().getInsetsController();
             if(controller!=null){
@@ -297,9 +297,9 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
         if(state!=null){mode=state.getInt("mode");speed=state.getFloat("speed",1f);height=state.getInt("height");}
         getWindow().setStatusBarColor(0xff101b1b);getWindow().setNavigationBarColor(0xff101b1b);
         mediaThread.start();media=new Handler(mediaThread.getLooper());
-        LinearLayout page=col(null);page.setBackgroundColor(0xff101b1b);
-        page.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
-        LinearLayout top=row(page);pad(top,10,4);top.setBackgroundColor(0xff151e20);
+        getWindow().getDecorView().setSystemUiVisibility(layoutFlags());
+        FrameLayout page=new FrameLayout(this);page.setBackgroundColor(Color.BLACK);
+        LinearLayout top=row(null);pad(top,10,4);WindowMotion.overlay(top,true);
         control(top,"返回",v->finish());
         LinearLayout center=col(top);weight(center);pad(center,6,3);
         title=shortText(bold(center,"",16,Color.WHITE));title.setGravity(Gravity.CENTER);
@@ -308,7 +308,7 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
         asButton(center);center.setOnClickListener(v->playlist());center.setContentDescription("查看播放列表和播放方式");
         control(top,"更多",v->{result(true);finish();});
         area=new FrameLayout(this);area.setBackgroundColor(Color.BLACK);
-        page.addView(area,params(MATCH,0));weight(area);
+        page.addView(area,new FrameLayout.LayoutParams(MATCH,MATCH));
         pages=new PlayerPages(this);
         screen=new TextureView(this);screen.setSurfaceTextureListener(this);
         pages.center.addView(screen,new FrameLayout.LayoutParams(MATCH,MATCH,Gravity.CENTER));
@@ -319,7 +319,19 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
         pages.center.addView(status,new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.CENTER));
         area.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->fit());
         gestures();
-        LinearLayout controls=col(page);pad(controls,14,7);controls.setBackgroundColor(0xff151e20);
+        LinearLayout controls=col(null);pad(controls,14,7);WindowMotion.overlay(controls,false);
+        page.addView(top,new FrameLayout.LayoutParams(MATCH,WRAP,Gravity.TOP));
+        page.addView(controls,new FrameLayout.LayoutParams(MATCH,WRAP,Gravity.BOTTOM));
+        // System bars affect the hit targets, never the decoded picture.
+        page.setOnApplyWindowInsetsListener((v,i)->{
+            int l=i.getStableInsetLeft(),t=i.getStableInsetTop(),r=i.getStableInsetRight(),b=i.getStableInsetBottom();
+            if(Build.VERSION.SDK_INT>=30){
+                android.graphics.Insets safe=i.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+                l=safe.left;t=safe.top;r=safe.right;b=safe.bottom;
+            }
+            top.setPadding(l+dp(10),t+dp(4),r+dp(10),dp(4));
+            controls.setPadding(l+dp(14),dp(7),r+dp(14),b+dp(7));return i;
+        });
         topBar=top;bottomBar=controls;
         LinearLayout extra=strip(controls);extra.setBackground(bg(0xff233133,17));
         speedKey=control(extra,"1×",v->speedMenu());weight(speedKey);
@@ -333,7 +345,7 @@ public final class Player extends DriveUi implements TextureView.SurfaceTextureL
                 key.setSingleLine();key.setMinWidth(dp(60));key.setTextSize(14);
             }
         }
-        gap(controls,6);tip=txt(controls,"",13,0xffbfd0cb);tip.setGravity(Gravity.CENTER);
+        gap(controls,6);tip=txt(controls,"",13,0xffbfd0cb);tip.setGravity(Gravity.CENTER);tip.setSingleLine();tip.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout line=row(controls);
         elapsed=txt(line,"00:00",13,Color.WHITE);elapsed.setFontFeatureSettings("tnum");
         seek=new SeekBar(this);seek.setContentDescription("播放进度");line.addView(seek,params(0,48));weight(seek);

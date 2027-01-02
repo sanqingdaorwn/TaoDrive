@@ -10,7 +10,8 @@ import com.google.zxing.common.*;
 import com.google.zxing.qrcode.*;
 public class Scan extends Activity implements SurfaceHolder.Callback,Camera.PreviewCallback{
  Camera cam;long next;
- public void onCreate(Bundle b){super.onCreate(b);SurfaceView s=new SurfaceView(this);s.getHolder().addCallback(this);setContentView(s);Toast.makeText(this,"将电脑上的配对码完整放入画面中央",Toast.LENGTH_LONG).show();}
+ public void finish(){super.finish();WindowMotion.closed(this);}
+ public void onCreate(Bundle b){super.onCreate(b);WindowMotion.activity(this);SurfaceView s=new SurfaceView(this);s.getHolder().addCallback(this);setContentView(s);Toast.makeText(this,"将电脑上的配对码完整放入画面中央",Toast.LENGTH_LONG).show();}
  public void surfaceCreated(SurfaceHolder h){
  try{cam=Camera.open();cam.setDisplayOrientation(90);Camera.Parameters p=cam.getParameters();
  if(p.getSupportedFocusModes().contains("continuous-picture"))p.setFocusMode("continuous-picture");

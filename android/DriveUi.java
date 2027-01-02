@@ -49,6 +49,7 @@ abstract class DriveUi extends Activity {
         boolean dark=theme==2||theme==0&&(getResources().getConfiguration().uiMode&48)==32;
         setTheme(dark?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(state);
+        if(!(this instanceof Main))WindowMotion.activity(this);
         night=dark;
         INK=dark?0xffeaf4f1:0xff142f2c;GREEN=dark?0xff65ddc0:0xff006c56;
         MUTED=dark?0xffb2c5c0:0xff536662;PAPER=dark?0xff101617:0xfff3f5f6;
@@ -56,7 +57,13 @@ abstract class DriveUi extends Activity {
         WHITE=dark?0xff1c2425:Color.WHITE;RED=dark?0xffffa99f:0xffb32e25;
         PALE=dark?0xff2b3b3c:0xffe7eceb;CAUTION=dark?0xff472625:0xfffff0ed;
         BLUE=dark?0xff99caff:0xff275c99;
-        if(dark)getWindow().getDecorView().post(()->getWindow().getDecorView().setSystemUiVisibility(0));
+        if(dark&&!(this instanceof Player))getWindow().getDecorView().post(()->getWindow().getDecorView().setSystemUiVisibility(0));
+    }
+    @Override public void startActivityForResult(Intent intent,int request,Bundle options){
+        super.startActivityForResult(intent,request,options);WindowMotion.opened(this,intent);
+    }
+    @Override public void finish(){
+        super.finish();if(!(this instanceof Main))WindowMotion.closed(this);
     }
     int dp(float value){return Math.round(value*getResources().getDisplayMetrics().density);}
     int dim(int value){return value<0?value:dp(value);}
@@ -139,7 +146,7 @@ abstract class DriveUi extends Activity {
         Window w=dialog.getWindow();
         if(Privacy.enabled(this))w.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));w.setGravity(Gravity.BOTTOM);
-        w.setDimAmount(.36f);
+        w.setDimAmount(.36f);WindowMotion.dialog(this,w,true);
         LinearLayout sheet=col(null);sheet.setBackground(bg(WHITE,25));pad(sheet,16,10);
         LinearLayout top=row(sheet);TextView nameView=bold(top,name,20,INK);weight(nameView);
         nameView.setMaxLines(2);nameView.setEllipsize(TextUtils.TruncateAt.END);titleRole(nameView);pad(nameView,6,4);action(top,"关闭",v->dialog.dismiss());
@@ -165,6 +172,9 @@ abstract class DriveUi extends Activity {
         line(p);margins(p.getChildAt(p.getChildCount()-1),45,0,0,0);
     }
     LinearLayout info(LinearLayout parent,int icon,String title,String detail,View.OnClickListener click){
+        return info(parent,icon,title,detail,click,null);
+    }
+    LinearLayout info(LinearLayout parent,int icon,String title,String detail,View.OnClickListener click,java.util.function.Consumer<TextView> bind){
         LinearLayout r=row(parent);r.setMinimumHeight(dp(60));pad(r,0,9);
         if(icon>=0){
             int tone=icon==KEY||icon==SHIELD||icon==QR?3:icon==Groups.AUDIO||icon==TIME||icon==LOCATION?2:
@@ -176,7 +186,7 @@ abstract class DriveUi extends Activity {
             margins(symbol,0,0,12,0);
         }
         LinearLayout words=col(r);weight(words);txt(words,title,16,INK);
-        if(!detail.isEmpty()){gap(words,3);txt(words,detail,14,MUTED);}
+        if(!detail.isEmpty()||bind!=null){gap(words,3);TextView label=txt(words,detail,14,MUTED);if(bind!=null)bind.accept(label);}
         if(click!=null){glyph(r,ARROW,MUTED,17);r.setBackground(touch(0,12));r.setOnClickListener(click);asButton(r);}
         return r;
     }

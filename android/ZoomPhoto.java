@@ -25,6 +25,7 @@ final class ZoomPhoto extends ImageView {
     private final int minSwipe;
     private android.view.VelocityTracker speed;
     private boolean paging,ignore;
+    private android.animation.ValueAnimator zoom;
     private float factor=1, tx, ty, lastX, lastY, startX, startY;
     private boolean multi,allowSwipe,tapped;
 
@@ -48,18 +49,30 @@ final class ZoomPhoto extends ImageView {
             @Override public boolean onDoubleTap(MotionEvent e){
                 if(multi)return false;
                 tapped=true;allowSwipe=false;
-                zoomTo(factor>1.001f?1:3,e.getX(),e.getY());return true;
+                toggleAt(e.getX(),e.getY());return true;
             }
         });
         taps.setIsLongpressEnabled(false);
         setContentDescription("双指缩放，双击放大或还原，原始比例下左右滑动切换照片");
     }
     void display(Bitmap bm,boolean reset){
-        if(reset){factor=1;tx=ty=0;listener.zoomChanged(factor);}
+        if(reset){stopZoom();factor=1;tx=ty=0;listener.zoomChanged(factor);}
         setImageBitmap(bm);
         applyMatrix();
     }
-    void toggle(){zoomTo(factor>1.001f?1:3,getWidth()/2f,getHeight()/2f);}
+    void stopZoom(){if(zoom!=null){zoom.cancel();zoom=null;}}
+    void toggle(){toggleAt(getWidth()/2f,getHeight()/2f);}
+    void toggleAt(float x,float y){
+        stopZoom();
+        if(getDrawable()==null||listener.animating())return;
+        float target=factor>1.001f?1:3;
+        if(!android.animation.ValueAnimator.areAnimatorsEnabled()){zoomTo(target,x,y);return;}
+        zoom=android.animation.ValueAnimator.ofFloat(factor,target);
+        zoom.setDuration(235);
+        zoom.setInterpolator(new android.view.animation.PathInterpolator(.22f,.74f,.25f,1f));
+        zoom.addUpdateListener(anim->zoomTo((Float)anim.getAnimatedValue(),x,y));
+        zoom.start();
+    }
     float scale(){return factor;}
     void zoomTo(float next,float fx,float fy){
         if(getDrawable()==null||!Float.isFinite(next))return;
@@ -85,6 +98,7 @@ final class ZoomPhoto extends ImageView {
     @Override public boolean onTouchEvent(MotionEvent e){
         int action=e.getActionMasked();
         if(action==MotionEvent.ACTION_DOWN){
+            stopZoom();
             ignore=listener.animating();
             if(speed!=null){speed.recycle();speed=null;}
             if(ignore)return true;
@@ -95,7 +109,7 @@ final class ZoomPhoto extends ImageView {
         if(ignore)return true;
         if(speed!=null)speed.addMovement(e);
         if(e.getPointerCount()>1){
-            multi=true;allowSwipe=false;
+            stopZoom();multi=true;allowSwipe=false;
             if(paging){listener.drag(0);paging=false;}
         }
         pinch.onTouchEvent(e);taps.onTouchEvent(e);
@@ -125,6 +139,6 @@ final class ZoomPhoto extends ImageView {
     }
     @Override protected void onDetachedFromWindow(){
         if(speed!=null){speed.recycle();speed=null;}
-        super.onDetachedFromWindow();
+        stopZoom();super.onDetachedFromWindow();
     }
 }

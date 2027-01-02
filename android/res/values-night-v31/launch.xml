@@ -1,0 +1,9 @@
+<resources>
+    <style name="TaoStart" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101617</item>
+        <item name="android:statusBarColor">#101617</item>
+        <item name="android:navigationBarColor">#101617</item>
+        <item name="android:windowSplashScreenBackground">#101617</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/icon</item>
+    </style>
+</resources>

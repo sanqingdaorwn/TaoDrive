@@ -50,14 +50,24 @@ final class AlbumTools {
         a.endPicking();a.render(false);
     }
     void toolbar(LinearLayout head,Map<String,Integer> dirs,Map<String,Integer> places,int order){
-        LinearLayout r=a.row(head);
+        LinearLayout r=a.row(head);r.setMinimumHeight(a.dp(48));
+        List<String> filters=new ArrayList<>();
+        if(!a.album.isEmpty())filters.add(a.album);
+        if(!a.geoFilter.isEmpty())filters.add(a.geoFilter);
+        if(stars)filters.add("收藏");
+        if(a.extras.filter>0)filters.add(a.extras.filters[a.extras.filter]);
+        String caption=!query.isEmpty()?query:filters.isEmpty()?"搜索名称或目录":android.text.TextUtils.join(" · ",filters);
         LinearLayout field=a.row(r);a.weight(field);field.setMinimumHeight(a.dp(48));
         field.setBackground(new android.graphics.drawable.InsetDrawable(a.touch(DriveUi.WHITE,13),0,a.dp(4),0,a.dp(4)));
         a.pad(field,12,4);a.asButton(field);field.setOnClickListener(v->search());
         a.glyph(field,DriveUi.FIND,DriveUi.MUTED,18);
-        TextView search=a.shortText(a.txt(field,query.isEmpty()?"搜索名称或目录":query,15,query.isEmpty()?DriveUi.MUTED:DriveUi.INK));
+        TextView search=a.shortText(a.txt(field,caption,15,query.isEmpty()&&filters.isEmpty()?DriveUi.MUTED:DriveUi.INK));
         a.weight(search);a.margins(search,7,0,0,0);
-        field.setContentDescription(query.isEmpty()?"搜索名称或目录":"当前搜索 "+query+"，点按修改");
+        field.setContentDescription("搜索名称或目录，当前 "+caption);
+        if(a.filter==Groups.VIDEO){
+            View recent=a.iconAction(r,DriveUi.TIME,"继续观看",false,v->PlaybackHistory.show(a));
+            recent.setEnabled(a.online);recent.setAlpha(a.online?1:.5f);
+        }
         if(!query.isEmpty())a.action(r,"清除",v->{query="";a.render(false);});
         a.iconAction(r,DriveUi.SORT,"排序，当前"+Main.ORDER[order],order!=0,v->sort(order));
         boolean active=stars||a.extras.filter>0||!a.album.isEmpty()||!a.geoFilter.isEmpty();
@@ -65,10 +75,12 @@ final class AlbumTools {
             ArrayList<String> entries=new ArrayList<>();
             entries.add("来源目录 · "+(a.album.isEmpty()?"全部":a.album));
             entries.add(stars?"取消仅看收藏":"只看收藏");
-            entries.add("智能相册");
+            entries.add("智能相册"+(a.extras.filter>0?" · "+a.extras.filters[a.extras.filter]:""));
             entries.add("按日期跳转");
-            entries.add("按地点查看");
+            entries.add("按地点查看"+(a.geoFilter.isEmpty()?"":" · "+a.geoFilter));
             entries.add("清除所有筛选");
+            if(!a.geoFilter.isEmpty())entries.add("取消地点筛选");
+            if(a.extras.filter>0)entries.add("取消智能相册筛选");
             new AlertDialog.Builder(a).setTitle("浏览归档").setItems(entries.toArray(new String[0]),(d,i)->{
                 switch(i){
                     case 0:a.pickGroup(dirs,false);break;
@@ -80,7 +92,10 @@ final class AlbumTools {
                             a.prefs.edit().putInt("cloudOrder",2).apply();a.geoFilter="";a.render(false);
                         }
                         a.pickGroup(places,true);break;
-                    default:clear();
+                    case 5:clear();break;
+                    default:
+                        if(entries.get(i).startsWith("取消地点"))a.geoFilter="";else a.extras.filter=0;
+                        a.render(false);
                 }
             }).setNegativeButton("取消",null).show();
         });
